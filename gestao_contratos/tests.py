@@ -13,7 +13,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.contrib.messages import get_messages
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from openpyxl import load_workbook, Workbook
@@ -97,6 +97,9 @@ def xlsx_fixture():
 User = get_user_model()
 
 
+# Regressões existentes conservam a política definitiva; a carga histórica é
+# exercitada separadamente com override_settings nos testes específicos.
+@override_settings(FINANCEIRO_EXIGIR_APROVACAO_OPERACIONAL=True, FINANCEIRO_EXIGIR_APROVACAO_DIRETORIA=True)
 class BaseUserTestCase(TestCase):
     def seed_legacy_origin_payments(self):
         """Somente fixtures: os antigos valores esperados agora têm NF e abertura explícita."""

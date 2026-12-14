@@ -43,9 +43,10 @@ def payment_registration_error(user, bm, origin=None):
         return "Selecione o BM da nota fiscal antes de registrar o pagamento."
     if isinstance(origin, models.OS) and origin.status == "cancelada":
         return "Não é permitido registrar novo pagamento de uma OS cancelada."
-    if not bm_has_valid_operational_approval(bm):
+    from .payment_policy import operational_requirement_met, director_requirement_met
+    if not operational_requirement_met(bm):
         return "O BM precisa de aprovação operacional válida para registrar o pagamento."
-    if bm.aprovacao_pagamento != "aprovado":
+    if not director_requirement_met(bm):
         return "Pagamento ainda não autorizado pela Diretoria."
     from . import bm_cycles
     error=bm_cycles.payment_error(bm)

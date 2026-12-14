@@ -91,6 +91,11 @@ def validate_nf_save(instance):
 def configure(connection, **kwargs):
     if connection.vendor == 'sqlite' and connection.connection is not None:
         connection.connection.create_function('hidro_financial_context', 0, metadata)
+        from .payment_policy import requires_operational_approval, requires_director_approval
+        connection.connection.create_function('hidro_exigir_aprovacao_operacional', 0,
+            lambda: int(requires_operational_approval()))
+        connection.connection.create_function('hidro_exigir_aprovacao_diretoria', 0,
+            lambda: int(requires_director_approval()))
         from .payment_context import mode_json,project_invoice
         connection.connection.create_function('hidro_ledger_mode',0,mode_json)
         connection.connection.create_function('hidro_project_invoice',1,lambda nf_id:project_invoice(connection,nf_id))
@@ -106,7 +111,9 @@ def configure(connection, **kwargs):
         connection.connection.create_function('hidro_bm_cycle_stage',1,
             lambda bm_id:bm_cycles.sql_stage(connection,bm_id))
         connection.connection.create_function('hidro_bm_cycle_authorized',1,
-            lambda bm_id:int(bm_cycles.sql_stage(connection,bm_id) in ('sem_ciclo','inicial','autorizado','liquidado')))
+            lambda bm_id:int(bm_cycles.sql_stage(connection,bm_id) in ('sem_ciclo','inicial','autorizado','liquidado')
+                if requires_director_approval() else
+                not bm_id or not bm_cycles.enabled(connection) or not bm_cycles.payment_error_sql(connection.connection,bm_id)))
         for amount_kind in ('balance','authorized','unbilled'):
             connection.connection.create_function('hidro_bm_cycle_'+amount_kind+('_cents' if amount_kind=='authorized' else ''),1,
                 lambda bm_id,kind=amount_kind:bm_cycles.sql_amount(connection,bm_id,kind))

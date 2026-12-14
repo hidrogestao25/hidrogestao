@@ -60,7 +60,7 @@ def validate_record(db, kind, encoded):
                 previous_date=c.programmed_date(state,previous)
                 if previous_date >= today:
                     return 'A programação anterior ainda não encerrou.'
-                if not c.operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
+                if not c.payment_operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
                     return 'Primeiras aprovações ainda não concluídas.'
                 if db.execute("SELECT 1 FROM gestao_contratos_decisaociclobm WHERE ciclo_id=? AND situacao='reprovado'", (previous['id'],)).fetchone():
                     return 'Reprovação exige revisão expressa; não pode ser apagada pela troca de data.'
@@ -84,7 +84,7 @@ def validate_record(db, kind, encoded):
         state = c.cycle_state(db, cycle['bm_id'])
         if state['cycle']['id'] != cycle['id'] or state['errors'] or state['balance_cents'] <= 0:
             return 'Ciclo superado, sem saldo ou com impedimento.'
-        if not c.operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
+        if not c.payment_operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
             return 'BM exige conclusão das aprovações iniciais.'
         manager = state['manager']
         if not manager or value['responsavel_id'] != manager['id']:

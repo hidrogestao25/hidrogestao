@@ -1160,6 +1160,7 @@ class NFForm(forms.ModelForm):
 
     # 🔥 FILTRANDO OS BMs PELO EVENTO
     def __init__(self, *args, **kwargs):
+        from .payment_policy import operational_requirement_met, requires_director_approval
         evento = kwargs.pop("evento", None)
         os_obj = kwargs.pop("os", None)
         self.user = kwargs.pop("user", None)
@@ -1191,7 +1192,7 @@ class NFForm(forms.ModelForm):
         self.fields["bm"].error_messages["required"] = "Selecione o BM da mesma origem financeira da NF."
         self.fields["bm"].label_from_instance = lambda bm: (
             f"BM {bm.numero_bm} — participação #{bm.pk} — Parcela {bm.parcela_paga} — "
-            f"{'Aprovação operacional pendente ou reprovada' if not bm_has_valid_operational_approval(bm) else 'Autorizado pela Diretoria' if bm.aprovacao_pagamento == 'aprovado' else 'Pagamento ainda não autorizado pela Diretoria'}"
+            f"{'Aprovação operacional pendente ou reprovada' if not operational_requirement_met(bm) else 'Autorizado pela Diretoria' if bm.aprovacao_pagamento == 'aprovado' else 'Pagamento liberado temporariamente para carga histórica' if not requires_director_approval() else 'Pagamento ainda não autorizado pela Diretoria'}"
         )
         self.fields["valor_pago"].label = "Valor da NF"
         if self.instance and self.instance.valor_pago is not None:
@@ -1199,12 +1200,17 @@ class NFForm(forms.ModelForm):
         self.fields["financeiro_autorizou"].label = "Pagamento realizado ao fornecedor"
         self.fields["financeiro_autorizou"].required = False
         self.fields["nf_dentro_prazo"].required = False
+        payment_release_notice = (
+            "Registro de pagamento liberado temporariamente para carga histórica. Registre somente após a realização do pagamento."
+            if not requires_director_approval() else
+            "Pagamento autorizado. Registre somente após a realização do pagamento."
+        )
         self.payment_options = {
             str(bm.pk): {"allowed": not payment_registration_error(self.user, bm, evento or os_obj),
                          "message": ("Suprimento pode corrigir o registro financeiro, inclusive uma NF já paga."
                                      if self.user and self.user.grupo == "suprimento" else
                                      payment_registration_error(self.user, bm, evento or os_obj)
-                                     or "Pagamento autorizado. Registre somente após a realização do pagamento.")}
+                                     or payment_release_notice)}
             for bm in self.fields["bm"].queryset
         }
         selected = str(self.data.get(self.add_prefix("bm"), "") if self.is_bound else self.initial.get("bm") or "")

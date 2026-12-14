@@ -181,6 +181,15 @@ LOGIN_URL = '/accounts/login/'
 LOGIN_REDIRECT_URL = '/'
 LOGOUT_REDIRECT_URL = '/accounts/login/'
 
+# Dispensa temporária durante a carga histórica. Use 1 para restabelecer a regra.
+# As duas exigências podem ser restabelecidas independentemente.
+FINANCEIRO_EXIGIR_APROVACAO_OPERACIONAL = os.environ.get(
+    'FINANCEIRO_EXIGIR_APROVACAO_OPERACIONAL', '0'
+).strip().lower() not in {'0', 'false', 'no', 'off'}
+FINANCEIRO_EXIGIR_APROVACAO_DIRETORIA = os.environ.get(
+    'FINANCEIRO_EXIGIR_APROVACAO_DIRETORIA', '0'
+).strip().lower() not in {'0', 'false', 'no', 'off'}
+
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 EMAIL_HOST = "smtp.gmail.com"
 EMAIL_PORT = 587

@@ -4018,6 +4018,7 @@ def document_contract_has_draft(documento_contrato):
 
 
 def user_can_approve_bm_payment(user, bm):
+    from .payment_policy import operational_requirement_met
     if bm and bm_cycles.enabled():
         current=bm_cycles.head(bm_cycles.raw_connection(),bm.pk)
         if current and current['tipo']!='inicial':
@@ -4028,7 +4029,7 @@ def user_can_approve_bm_payment(user, bm):
         and user.grupo == "diretoria"
         and bm.aprovacao_pagamento == "pendente"
         and (
-            bm_has_operational_approval(bm)
+            operational_requirement_met(bm)
             or (not bm_approvals.shared(bm) and user_can_cover_gerente_contrato(user) and bm.status_gerente == "pendente" and bm.status_coordenador != "reprovado")
         )
     )
@@ -10985,9 +10986,10 @@ def avaliar_bm(request, bm_id):
         if bm.aprovacao_pagamento!='pendente':
             return JsonResponse({'success':False,'error':'Este BM já recebeu uma decisão de pagamento. Uma revisão do BM deve reabrir a autorização.'},status=409)
 
-        cobre_gerente = not bm_approvals.shared(bm) and user_can_cover_gerente_contrato(usuario) and bm_is_operationally_pending(bm)
+        from .payment_policy import operational_requirement_met, requires_operational_approval
+        cobre_gerente = requires_operational_approval() and not bm_approvals.shared(bm) and user_can_cover_gerente_contrato(usuario) and bm_is_operationally_pending(bm)
 
-        if not bm_has_operational_approval(bm) and not cobre_gerente:
+        if not operational_requirement_met(bm) and not cobre_gerente:
             return JsonResponse({
                 "success": False,
                 "error": "O BM ainda não recebeu aprovação operacional de líder ou gerente de contrato."

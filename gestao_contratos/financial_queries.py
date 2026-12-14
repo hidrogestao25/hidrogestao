@@ -16,6 +16,7 @@ from django.urls import reverse
 from . import models as m
 from . import payment_queries as pq
 from . import bm_cycles
+from .payment_policy import operational_requirement_met, requires_operational_approval, director_requirement_met, requires_director_approval
 from .permissions import GLOBAL_ROLES, is_internal, can_change_nf, can_view_object, can_access_document, bm_has_valid_operational_approval
 
 
@@ -45,12 +46,40 @@ def operational_query(prefix=""):
 
 
 def original_authorized_query(prefix=""):
-    return operational_query(prefix) & Q(**{prefix + "aprovacao_pagamento": "aprovado"})
+    director = Q(**{prefix + 'aprovacao_pagamento': 'aprovado'}) if requires_director_approval() else Q()
+    return payment_operational_query(prefix) & director
+
+
+def missing_original_authorization_query(prefix=""):
+    if not requires_operational_approval() and not requires_director_approval():
+        return Q(**{prefix + 'pk__in': []})
+    return ~original_authorized_query(prefix)
+
+
+def payment_operational_query(prefix=""):
+    return operational_query(prefix) if requires_operational_approval() else Q()
+
+
+def missing_payment_operational_query(prefix=""):
+    return ~operational_query(prefix) if requires_operational_approval() else Q(**{prefix + 'pk__in': []})
+
+
+def payment_rejected_query(prefix=""):
+    operational = (Q(**{prefix + 'status_coordenador': 'reprovado'}) | Q(**{prefix + 'status_gerente': 'reprovado'})) if requires_operational_approval() else Q(**{prefix + 'pk__in': []})
+    director = Q(**{prefix + 'aprovacao_pagamento': 'reprovado'}) if requires_director_approval() else Q(**{prefix + 'pk__in': []})
+    return operational | director
 
 
 def cycle_stage_query(stages, prefix=''):
     from django.db.models.lookups import In
     return Q(In(Func(F(prefix+'pk'),function='hidro_bm_cycle_stage',output_field=CharField()),stages))
+
+
+def cycle_attention_query(prefix=''):
+    query = cycle_stage_query(['conferencia', 'reprovado', 'revisao'], prefix)
+    if requires_director_approval():
+        return query
+    return query & ~Q(Func(F(prefix+'pk'), function='hidro_bm_cycle_authorized', output_field=BooleanField()))
 
 
 def authorized_query(prefix=''):
@@ -103,24 +132,24 @@ def financial_nfs():
 
 
 def bm_attention_query():
-    return (Q(origin_valid=False) | rejected_query() | Q(os__status="cancelada")
-            | (Q(aprovacao_pagamento="aprovado") & ~operational_query())
-            | cycle_stage_query(['conferencia','reprovado','revisao']))
+    return (Q(origin_valid=False) | payment_rejected_query() | Q(os__status="cancelada")
+            | (Q(aprovacao_pagamento="aprovado") & missing_payment_operational_query())
+            | cycle_attention_query())
 
 
 def nf_attention_query():
-    return (Q(origin_valid=False) | rejected_query("bm__") | Q(os__status="cancelada") | Q(cancelada_em__isnull=False)
-            | (Q(bm__aprovacao_pagamento="aprovado") & ~operational_query("bm__"))
-            | (Q(ledger_paid_cents__gt=0) & ~original_authorized_query("bm__"))
+    return (Q(origin_valid=False) | payment_rejected_query("bm__") | Q(os__status="cancelada") | Q(cancelada_em__isnull=False)
+            | (Q(bm__aprovacao_pagamento="aprovado") & missing_payment_operational_query("bm__"))
+            | (Q(ledger_paid_cents__gt=0) & missing_original_authorization_query("bm__"))
             | Q(ledger_balance_cents__gt=0,ledger_scheduled_cents__gt=F('ledger_balance_cents'))
-            | cycle_stage_query(['conferencia','reprovado','revisao'],'bm__'))
+            | cycle_attention_query('bm__'))
 
 
 def bm_home_stages():
     valid = ~bm_attention_query()
     return {
         "autorizados": valid & authorized_query(),
-        "diretoria": valid & operational_query() & (Q(aprovacao_pagamento="pendente") | cycle_stage_query(['diretoria'])),
+        "diretoria": valid & payment_operational_query() & (Q(aprovacao_pagamento="pendente") | cycle_stage_query(['diretoria'])),
         "operacional": valid & (~operational_query() | cycle_stage_query(['gerencia','sem_gerente'])),
     }
 
@@ -196,7 +225,7 @@ def apply_structural_filters(queryset, filters, *, kind):
     if status == "operacional":
         queryset = queryset.filter(Q(**{prefix + "status_coordenador": "pendente", prefix + "status_gerente": "pendente"}) | cycle_stage_query(['gerencia','sem_gerente'],prefix))
     elif status == "diretoria":
-        queryset = queryset.filter(operational_query(prefix), Q(**{prefix + "aprovacao_pagamento": "pendente"}) | cycle_stage_query(['diretoria'],prefix))
+        queryset = queryset.filter(payment_operational_query(prefix), Q(**{prefix + "aprovacao_pagamento": "pendente"}) | cycle_stage_query(['diretoria'],prefix))
     elif status == "autorizado":
         queryset = queryset.filter(authorized_query(prefix))
     elif status == "reprovado":
@@ -376,14 +405,14 @@ def bm_review_reasons(bm):
     if not ((bm.evento_id and not bm.os_id and bm.evento.contrato_terceiro_id)
             or (bm.os_id and not bm.evento_id and bm.os.contrato_id == bm.contrato_id)):
         reasons.append("Conferir origem financeira do BM")
-    if "reprovado" in (bm.status_coordenador, bm.status_gerente, bm.aprovacao_pagamento):
+    if (requires_director_approval() and bm.aprovacao_pagamento == "reprovado") or (requires_operational_approval() and "reprovado" in (bm.status_coordenador, bm.status_gerente)):
         reasons.append("BM com reprovação registrada")
     if bm.os_id and bm.os.status == "cancelada": reasons.append("OS cancelada com medição registrada")
-    if bm.aprovacao_pagamento == "aprovado" and not bm_has_valid_operational_approval(bm):
+    if bm.aprovacao_pagamento == "aprovado" and not operational_requirement_met(bm):
         reasons.append("Autorização da Diretoria sem aprovação operacional válida no estado atual")
     if bm_cycles.enabled():
         state=bm_cycles.cycle_state(bm_cycles.raw_connection(),bm.pk)
-        if state['stage'] in {'conferencia','reprovado','revisao'}:
+        if state['stage'] in {'conferencia','reprovado','revisao'} and (requires_director_approval() or bm_cycles.payment_error(bm)):
             reasons.append('Ciclo atual exige conferência ou revisão expressa das decisões; pagamentos anteriores preservados.')
     return reasons
 
@@ -400,7 +429,7 @@ def nf_review_reasons(nf):
         reasons.append("Conferir vínculo da NF com a participação financeira")
     if bm:
         reasons.extend(bm_review_reasons(bm))
-        if nf.total_pago>0 and not (bm_has_valid_operational_approval(bm) and bm.aprovacao_pagamento == "aprovado"):
+        if nf.total_pago>0 and not (operational_requirement_met(bm) and director_requirement_met(bm)):
             reasons.append("Pagamento registrado; autorização atual do BM requer revisão do histórico")
     if nf.os_id and nf.os.status == "cancelada": reasons.append("OS cancelada com NF registrada; preservar histórico")
     if nf.cancelada_em:reasons.append('NF cancelada logicamente; movimentos e histórico preservados.')
@@ -427,7 +456,7 @@ def bm_row(bm, user, next_url=""):
     op = bm_has_valid_operational_approval(bm)
     row.update(kind="bm", record=bm, id=bm.pk, number=bm.numero_bm, value=bm.valor_pago, date=bm.data_pagamento,
         operational="Aprovado" if op else "Reprovado" if "reprovado" in (bm.status_coordenador, bm.status_gerente) else "Pendente",
-        director=bm.get_aprovacao_pagamento_display(), authorized=op and bm.aprovacao_pagamento == "aprovado" and not bm_cycles.payment_error(bm),
+        director=bm.get_aprovacao_pagamento_display(), authorized=operational_requirement_met(bm) and director_requirement_met(bm) and not bm_cycles.payment_error(bm),
         detail_url=with_return(reverse("detalhe_bm_financeiro", args=[bm.pk]), next_url),
         document_url=bm.arquivo_bm.url if bm.arquivo_bm else "", reasons=bm_review_reasons(bm),
         can_edit=user.grupo in {"financeiro", "suprimento"},
@@ -458,7 +487,7 @@ def nf_rows(nfs, user, next_url=""):
         row = context_links(user, nf.contrato, nf.evento or nf.os)
         reasons = nf_review_reasons(nf)
         from . import bm_cycles
-        ready = bool(nf.bm and not reasons and bm_has_valid_operational_approval(nf.bm) and nf.bm.aprovacao_pagamento == "aprovado" and not bm_cycles.payment_error(nf.bm))
+        ready = bool(nf.bm and not reasons and operational_requirement_met(nf.bm) and director_requirement_met(nf.bm) and not bm_cycles.payment_error(nf.bm))
         if getattr(nf,'ledger_scheduled_cents',0)>getattr(nf,'ledger_balance_cents',0) and nf.saldo_pendente>0:
             reasons.append('Programação superior ao saldo: exige conferência de pagamentos sem vínculo.')
         actor = actors.get(nf.pk)

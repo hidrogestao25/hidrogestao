@@ -89,6 +89,11 @@ def operational(bm):
     return approved and not rejected
 
 
+def payment_operational(bm):
+    from .payment_policy import requires_operational_approval
+    return not requires_operational_approval() or operational(bm)
+
+
 def financial_state(db, bm_id, today=None):
     """Valores atuais por participação, sempre em centavos inteiros do ledger."""
     today = today or timezone.localdate()
@@ -241,7 +246,7 @@ def cycle_state(db, bm_id, today=None):
         stage = 'reprovado'
     elif cycle['tipo'] == 'inicial':
         stage = 'inicial'
-    elif not operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
+    elif not payment_operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
         stage = 'conferencia'
     elif not manager or not manager['is_active'] or manager['grupo'] not in RESPONSIBLE_ROLES:
         stage = 'sem_gerente'
@@ -257,8 +262,37 @@ def cycle_state(db, bm_id, today=None):
 
 
 def payment_error_sql(db, bm_id, amount=None):
+    from .payment_policy import requires_director_approval, requires_operational_approval
     state = cycle_state(db, bm_id)
-    if state['cycle'] is None or state['cycle']['tipo'] == 'inicial':
+    if state['cycle'] is None:
+        return ''
+    if state['cycle']['tipo'] == 'inicial':
+        if not requires_director_approval() and state['errors']:
+            return 'O ciclo atual do BM exige conferência dos vínculos, valores ou obrigações.'
+        return ''
+    if not requires_director_approval():
+        # Dispensa de decisões não dispensa conferir a obrigação e o saldo.
+        if state['errors']:
+            return 'O ciclo atual do BM exige conferência dos vínculos, valores ou obrigações.'
+        manager_decision = state['decisions'].get('gerencia')
+        if requires_operational_approval():
+            manager = state['manager']
+            if (not operational(state['bm']) or not manager or not manager['is_active']
+                or manager['grupo'] not in RESPONSIBLE_ROLES or not manager_decision
+                or manager_decision['situacao'] != 'aprovado'
+                or manager_decision['versao_material'] != state['version']
+                or manager_decision['responsavel_id'] != manager['id']):
+                return 'O ciclo atual do BM exige aprovação válida do Líder de Contrato responsável.'
+        if amount is not None:
+            if amount > state['balance_cents']:
+                return 'Valor superior ao saldo disponível do BM no ciclo atual.'
+            if requires_operational_approval():
+                linked = db.execute('''SELECT coalesce(sum(p.centavos - coalesce((SELECT sum(e.centavos)
+                    FROM gestao_contratos_pagamentonf e WHERE e.referencia_estorno_id=p.id),0)),0)
+                    FROM gestao_contratos_pagamentociclobm v JOIN gestao_contratos_pagamentonf p ON p.id=v.pagamento_id
+                    WHERE v.ciclo_id=?''', (state['cycle']['id'],)).fetchone()[0]
+                if linked + amount > cents(manager_decision['saldo_avaliado']):
+                    return 'Valor superior ao saldo avaliado pelo Líder de Contrato no ciclo atual.'
         return ''
     if state['stage'] != 'autorizado':
         return 'O ciclo atual do BM exige aprovação do gerente responsável e nova autorização da Diretoria; confira pendências ou revisões.'
@@ -390,7 +424,7 @@ def reprogramming_plan(db, bm_id, *, state=None, today=None):
         result['reason']='Informe a Data de pagamento no cadastro do BM.'
     elif previous>=today:
         result['reason']='A data da programação vigente ainda não passou.'
-    elif not operational(state['bm']):
+    elif not payment_operational(state['bm']):
         result['reason']='Conclua a aprovação operacional do BM antes de reprogramar.'
     elif state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
         result['reason']='A autorização inicial foi reprovada. Revise o BM antes de reprogramar.'
@@ -436,7 +470,7 @@ def process_bm(bm_id, user=None, today=None, reason='', *, reprogram_only=False,
         previous=programmed_date(state,current)
         if previous >= today:
             return dict(created=created, reason='Programação vigente.')
-        if not operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
+        if not payment_operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
             return dict(created=created, reason='Aprovações iniciais ainda não concluídas; não são substituídas por outro ciclo.')
         if db.execute("SELECT 1 FROM gestao_contratos_decisaociclobm WHERE ciclo_id=? AND situacao='reprovado'", (current['id'],)).fetchone():
             return dict(created=created, reason='Ciclo reprovado: exige revisão expressa, não simples troca de data.')
@@ -508,7 +542,7 @@ def decide(cycle_id, user, stage, approve, reason='', *, expected_version=None, 
                 raise PermissionDenied('A autorização do ciclo cabe à Diretoria.')
         else:
             raise ValidationError('Etapa inválida.')
-        if current['errors'] or not operational(current['bm']) or current['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
+        if current['errors'] or not payment_operational(current['bm']) or current['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
             raise ValidationError('BM/origem exige conferência ou conclusão das aprovações iniciais.')
         if current['stage'] not in ({'gerencia'} if stage == 'gerencia' else {'diretoria'}):
             raise ValidationError('Esta decisão não está disponível; confira reprovações, revisão material ou decisões já registradas.')
