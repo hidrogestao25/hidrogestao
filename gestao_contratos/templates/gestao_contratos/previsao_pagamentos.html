@@ -163,6 +163,11 @@
                 {% endif %}
               </td>
               <td class="fin-actions">
+                {% if request.user.grupo == 'suprimento' or request.user.grupo == 'financeiro' %}
+                  {% if bm.pagamento_diretoria.status == 'aprovado' %}
+                    <div class="mb-2"><span class="badge bg-success">Pagamento aprovado</span></div>
+                  {% endif %}
+                {% endif %}
                 {% if request.user.grupo == 'diretoria' %}
                   <div class="d-flex flex-column align-items-start gap-2">
                     {% if bm.pagamento_diretoria.can_decide %}
