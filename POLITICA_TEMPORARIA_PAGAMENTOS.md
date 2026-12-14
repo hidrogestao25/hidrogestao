@@ -55,6 +55,10 @@ O filtro padrão **Data de pagamento do BM** seleciona pela programação vigent
 
 As aprovações continuam visíveis e não são modificadas pela consulta. O Excel usa a mesma seleção; o ZIP usa o mesmo período e mantém sua restrição a BMs operacionalmente aprovados. O filtro alternativo **Período de Medição** conserva seu critério. A coluna de referência do BM mantém a data original; a programação vigente é exibida no quadro de aprovações e programação. O planejamento por Evento/OS continua sendo um relatório separado.
 
+A pesquisa da tabela permite combinar **Fornecedor** e **Aprovação do pagamento** (Todos, Sem aprovação de pagamento, Pagamento reprovado ou Pagamento aprovado). O fornecedor é o da origem financeira do BM, inclusive em compartilhamentos entre contratos. As opções respeitam os BMs do período e o acesso do usuário. A situação segue a decisão vigente da Diretoria, com as mesmas regras de preservação dos ciclos; a dispensa temporária de aprovação não transforma pendências em aprovações.
+
+Os totais dos BMs e o Excel seguem a pesquisa; o ZIP aplica também sua exigência de aprovação operacional. Os filtros são mantidos ao trocar datas ou o critério de período. A pesquisa continua disponível quando não há resultado. Valores inválidos não ampliam os resultados nem as exportações. O planejamento por Evento/OS e os gráficos gerais mantêm seus próprios recortes.
+
 ## Testes da política e da previsão
 
 `gestao_contratos/test_carga_historica_pagamentos.py` verifica a dispensa das aprovações para pagamentos. `gestao_contratos/test_reprogramacao_aprovacoes_preservadas.py` verifica a preservação dos estados originais, decisões de ciclos anteriores, justificativas, telas, Excel, primeira decisão original, revisões expressas e restabelecimento da renovação. As regressões existentes em `BaseUserTestCase` exercitam explicitamente a política definitiva; os testes específicos exercitam as configurações temporárias.
@@ -62,3 +66,4 @@ As aprovações continuam visíveis e não são modificadas pela consulta. O Exc
 `gestao_contratos/test_avisos_reprovacao.py` verifica destinatários, líder de Evento/OS, deduplicação, perfis inativos, rollback, alterações de ciclos, cards, paginação e retirada/reinclusão após reprogramação e nova decisão.
 `gestao_contratos/test_reprogramacao_antecipada.py` verifica os dois perfis em Evento/OS e nos três estados da Diretoria, reprogramação no dia do pagamento, destino posterior, pagamentos parciais, prazos de NF, bloqueios financeiros, acesso, rotina sem operador e restabelecimento da restrição no serviço e no SQLite.
 `gestao_contratos/test_previsao_data_pagamento.py` verifica seleção por data do BM, limites inclusivos, independência das aprovações e do Evento/OS, preservação do filtro do ZIP, prioridade do ciclo vigente, ciclos iniciais históricos, tela, Excel, totais e escopo de acesso.
+`gestao_contratos/test_filtros_bms_previsao.py` verifica os dois filtros isolados e combinados nos três perfis, fornecedor financeiro compartilhado, acesso às opções, consulta sem resultado, parâmetros inválidos, totais, Excel, ZIP e decisões vigentes de ciclos estritos e preservados.

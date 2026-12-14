@@ -11219,6 +11219,8 @@ def previsao_pagamentos(request):
         return redirect("home")
     show_forecast_charts = request.user.grupo != 'diretoria'
     form = FiltroPrevisaoForm(request.GET or None, user=request.user)
+    from .forms import FiltroBMsPrevisaoForm
+    bm_filter_form = FiltroBMsPrevisaoForm()
     pagamentos = []
     total_previsto = 0
     total_pago = 0
@@ -11698,10 +11700,14 @@ def previsao_pagamentos(request):
         filtro_bm=request.GET.get('filtro_bm','pagamento')
         bms=prepare_forecast_bms(usuario,forecast_bms(usuario,data_inicio_filtro,data_limite,filtro_bm,coordenador,
             cycle_filter=form.cleaned_data.get('ciclo',''),cycle_manager=form.cleaned_data.get('gerente_ciclo')))
+        bm_filter_form=FiltroBMsPrevisaoForm(request.GET,bms=bms)
+        bms=bm_filter_form.filter_rows(bms)
         bm_params={'data_inicial':data_inicio_filtro.isoformat(),'data_limite':data_limite.isoformat(),'filtro_bm':filtro_bm}
         if form.cleaned_data.get('ciclo'):bm_params['ciclo']=form.cleaned_data['ciclo']
         if form.cleaned_data.get('gerente_ciclo'):bm_params['gerente_ciclo']=form.cleaned_data['gerente_ciclo'].pk
         if coordenador:bm_params['coordenador']=coordenador.pk
+        for name in ('fornecedor_bm','situacao_pagamento_bm'):
+            if request.GET.get(name):bm_params[name]=request.GET[name]
         bm_export_query=urlencode(bm_params)
 
         total_bm_pago = sum(bm.valor_pago or 0 for bm in bms)
@@ -11717,6 +11723,7 @@ def previsao_pagamentos(request):
 
     return render(request, "gestao_contratos/previsao_pagamentos.html", {
         "form": form, "plotly_version":get_plotlyjs_version() if show_forecast_charts else '',
+        "bm_filter_form":bm_filter_form,
         "show_forecast_charts":show_forecast_charts,
         "forecast_period_notice":forecast_period_notice,"forecast_start":forecast_start,
         "nf_paid_series": nf_paid_series, "nf_paid_chart": nf_paid_chart, "nf_paid_total":nf_paid_total,
@@ -11771,10 +11778,16 @@ def download_bms_aprovados(request):
     bms_aprovados=forecast_bms(request.user,data_inicial,data_limite,filtro_bm,coordenador,approved_only=True,
         cycle_filter=request.GET.get('ciclo',''),cycle_manager=request.GET.get('gerente_ciclo'))
 
-    # === APENAS COM ARQUIVO ===
-    bms_aprovados = bms_aprovados.exclude(arquivo_bm='')
+    from .forms import FiltroBMsPrevisaoForm
+    # As opções de fornecedor são as da tabela, antes da restrição adicional do ZIP.
+    all_bms=prepare_forecast_bms(request.user,forecast_bms(request.user,data_inicial,data_limite,filtro_bm,coordenador,
+        cycle_filter=request.GET.get('ciclo',''),cycle_manager=request.GET.get('gerente_ciclo')))
+    bm_filter_form=FiltroBMsPrevisaoForm(request.GET,bms=all_bms)
+    if not bm_filter_form.is_valid():return HttpResponse('Preencha os filtros de BMs corretamente.',status=400)
+    approved_ids=set(bms_aprovados.values_list('pk',flat=True))
+    bms_aprovados=[bm for bm in bm_filter_form.filter_rows(all_bms) if bm.pk in approved_ids and bm.arquivo_bm]
 
-    if not bms_aprovados.exists():
+    if not bms_aprovados:
         messages.error(request, "Nenhum BM aprovado encontrado para download nesse perÃ­odo.")
         return redirect("previsao_pagamentos")
 
@@ -11841,9 +11854,14 @@ def exportar_bms_previsao_excel(request):
     queryset=forecast_bms(request.user,first,last,mode,data.get('coordenador'),cycle_filter=data.get('ciclo',''),cycle_manager=data.get('gerente_ciclo'))
     if queryset.count()>10000:return HttpResponse('Refine os filtros para exportar até 10.000 BMs.',status=400)
     bms=prepare_forecast_bms(request.user,queryset)
+    from .forms import FiltroBMsPrevisaoForm
+    bm_filter_form=FiltroBMsPrevisaoForm(request.GET,bms=bms)
+    if not bm_filter_form.is_valid():return HttpResponse('Preencha os filtros de BMs corretamente.',status=400)
+    bms=bm_filter_form.filter_rows(bms)
     from .bm_forecast_exports import export_bms
     try:
-        content=export_bms(request.user,bms,build_bm_approval_audit_map(bms),first=first,last=last,mode=mode,notice=notice)
+        content=export_bms(request.user,bms,build_bm_approval_audit_map(bms),first=first,last=last,mode=mode,notice=notice,
+            filter_criteria=bm_filter_form.export_criteria())
     except ValidationError as error:
         return HttpResponse(' '.join(error.messages),status=400)
     response=HttpResponse(content,content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

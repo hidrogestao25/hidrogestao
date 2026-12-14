@@ -27,7 +27,7 @@ def approval_text(bm,status_field,date_field,audit):
     return text
 
 
-def export_bms(user,bms,approval_map,*,first,last,mode,notice=''):
+def export_bms(user,bms,approval_map,*,first,last,mode,notice='',filter_criteria=()):
     invoices=m.NF.objects.filter(bm_id__in=[bm.pk for bm in bms],cancelada_em__isnull=True).select_related(
         'contrato__cod_projeto','evento__contrato_terceiro','os__cod_projeto','bm__evento__contrato_terceiro','bm__os__cod_projeto','bm__contrato')
     nf_ids=[];has_nf=set()
@@ -108,6 +108,7 @@ def export_bms(user,bms,approval_map,*,first,last,mode,notice=''):
         ['Data inicial',first or 'Sem limite inicial'],['Data limite',last],
         ['Período automático',notice or 'Sem Data Inicial, usa a data de pagamento anterior à Data Limite + 1 dia.'],
         ['Filtro de BMs','Período de medição' if mode=='medicao' else 'Data de pagamento do BM (programação vigente)'],
+        *filter_criteria,
         ['Data considerada no filtro de pagamento','Data de pagamento cadastrada no BM; se houver reprogramação ou revisão, usa a data do ciclo vigente. Aprovações não definem o período.'],
         ['Valor previsto','Valor da origem Evento/OS; pode se repetir em vários BMs. Não somar essas repetições.'],
         ['Observação','Observação cadastrada no BM. Descrição do serviço é a descrição do Evento/OS.'],

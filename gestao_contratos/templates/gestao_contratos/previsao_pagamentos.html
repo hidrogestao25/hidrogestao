@@ -12,6 +12,9 @@
   <div class="alert alert-light border small">Planejamento permanece por Evento/OS. Valores pagos usam exclusivamente pagamentos menos estornos nas datas efetivas de cada movimento. A tabela por origem mostra o líquido no período e a última data de movimento; gráficos distribuem cada parcela pela sua própria data. Projeções manuais legadas são consultáveis na conferência. A série de NFs também pode incluir legado sem origem: os recortes não devem ser somados.</div>
 
   <form method="get" class="card card-body mb-4">
+    <input type="hidden" name="fornecedor_bm" value="{{ request.GET.fornecedor_bm|default:'' }}">
+    <input type="hidden" name="situacao_pagamento_bm" value="{{ request.GET.situacao_pagamento_bm|default:'' }}">
+    <input type="hidden" name="filtro_bm" value="{{ request.GET.filtro_bm|default:'pagamento' }}">
     {{ form.non_field_errors }}{% for field in form %}{{ field.errors }}{% endfor %}
     <div class="row align-items-end">
       <div class="col-md-3">
@@ -63,30 +66,7 @@
       </div>
 
       <p class="small text-muted">Sem Data Inicial, o período começa no dia seguinte à data de pagamento cadastrada anterior à Data Limite. O filtro de pagamento usa a data cadastrada no BM ou, quando reprogramado, a data da programação vigente. O Excel usa os mesmos filtros desta tabela.</p>
-      <form method="get" class="mb-3">
-        <div class="d-flex flex-wrap gap-3 align-items-center">
-          <label class="form-check-label fw-bold me-3">Filtrar BMs por:</label>
-
-          <div class="form-check form-check-inline">
-            <input class="form-check-input" type="radio" name="filtro_bm" value="pagamento"
-                   {% if request.GET.filtro_bm != "medicao" %}checked{% endif %}>
-            <label class="form-check-label">Data de pagamento do BM</label>
-          </div>
-
-          <div class="form-check form-check-inline">
-            <input class="form-check-input" type="radio" name="filtro_bm" value="medicao"
-                   {% if request.GET.filtro_bm == "medicao" %}checked{% endif %}>
-            <label class="form-check-label">Período de Medição</label>
-          </div>
-
-          <button type="submit" class="btn btn-primary ms-3">Aplicar</button>
-        </div>
-
-        <input type="hidden" name="data_inicial" value="{{ form.data_inicial.value|default:'' }}">
-        <input type="hidden" name="data_limite" value="{{ form.data_limite.value }}">
-        <input type="hidden" name="coordenador" value="{{ form.coordenador.value|default:'' }}">
-        <input type="hidden" name="ciclo" value="{{ form.ciclo.value|default:'' }}"><input type="hidden" name="gerente_ciclo" value="{{ form.gerente_ciclo.value|default:'' }}">
-      </form>
+      {% include 'financeiro/_filtros_bms_previsao.html' %}
 
       <div class="table-responsive" tabindex="0" role="region" aria-label="Relatório financeiro"><table class="table table-bordered table-striped fin-table">
         <thead class="table-dark">
@@ -236,30 +216,7 @@
       </div>
 
       <p class="small text-muted">Sem Data Inicial, o período começa no dia seguinte à data de pagamento cadastrada anterior à Data Limite. O filtro de pagamento usa a data cadastrada no BM ou, quando reprogramado, a data da programação vigente. O Excel usa os mesmos filtros desta tabela.</p>
-      <form method="get" class="mb-3">
-        <div class="d-flex flex-wrap gap-3 align-items-center">
-          <label class="form-check-label fw-bold me-3">Filtrar BMs por:</label>
-
-          <div class="form-check form-check-inline">
-            <input class="form-check-input" type="radio" name="filtro_bm" value="pagamento"
-                   {% if request.GET.filtro_bm != "medicao" %}checked{% endif %}>
-            <label class="form-check-label">Data de pagamento do BM</label>
-          </div>
-
-          <div class="form-check form-check-inline">
-            <input class="form-check-input" type="radio" name="filtro_bm" value="medicao"
-                   {% if request.GET.filtro_bm == "medicao" %}checked{% endif %}>
-            <label class="form-check-label">Período de Medição</label>
-          </div>
-
-          <button type="submit" class="btn btn-primary ms-3">Aplicar</button>
-        </div>
-
-        <input type="hidden" name="data_inicial" value="{{ form.data_inicial.value|default:'' }}">
-        <input type="hidden" name="data_limite" value="{{ form.data_limite.value }}">
-        <input type="hidden" name="coordenador" value="{{ form.coordenador.value|default:'' }}">
-        <input type="hidden" name="ciclo" value="{{ form.ciclo.value|default:'' }}"><input type="hidden" name="gerente_ciclo" value="{{ form.gerente_ciclo.value|default:'' }}">
-      </form>
+      {% include 'financeiro/_filtros_bms_previsao.html' %}
     </div>
   {% endif %}
 

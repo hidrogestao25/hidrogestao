@@ -1017,6 +1017,37 @@ class FiltroPrevisaoForm(forms.Form):
         self.fields["coordenador"].queryset = qs
 
 
+class FiltroBMsPrevisaoForm(forms.Form):
+    PAYMENT_CHOICES = [('', 'Todos'), ('pendente', 'Sem aprovação de pagamento'),
+        ('reprovado', 'Pagamento reprovado'), ('aprovado', 'Pagamento aprovado')]
+    fornecedor_bm = forms.ModelChoiceField(label='Fornecedor', required=False,
+        queryset=EmpresaTerceira.objects.none(), empty_label='Todos os fornecedores',
+        widget=forms.Select(attrs={'class':'form-select'}))
+    situacao_pagamento_bm = forms.ChoiceField(label='Aprovação do pagamento', required=False,
+        choices=PAYMENT_CHOICES, widget=forms.Select(attrs={'class':'form-select'}))
+
+    def __init__(self, *args, bms=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        supplier_ids = {contract.empresa_terceira_id for bm in bms
+            if (contract := bm.contrato_financeiro) is not None}
+        self.fields['fornecedor_bm'].queryset = EmpresaTerceira.objects.filter(
+            pk__in=supplier_ids).order_by('nome','pk')
+
+    def filter_rows(self, bms):
+        if not self.is_valid():
+            return []
+        supplier = self.cleaned_data.get('fornecedor_bm')
+        status = self.cleaned_data.get('situacao_pagamento_bm')
+        return [bm for bm in bms
+            if (not supplier or bm.contrato_financeiro and bm.contrato_financeiro.empresa_terceira_id == supplier.pk)
+            and (not status or bm.pagamento_diretoria and bm.pagamento_diretoria['status'] == status)]
+
+    def export_criteria(self):
+        supplier = self.cleaned_data.get('fornecedor_bm')
+        return [('Fornecedor dos BMs', supplier.nome if supplier else 'Todos os fornecedores'),
+            ('Aprovação do pagamento dos BMs', dict(self.PAYMENT_CHOICES)[self.cleaned_data.get('situacao_pagamento_bm') or ''])]
+
+
 class FiltroFinanceiroForm(FiltroPrevisaoForm):
     historico = forms.BooleanField(label="Todo o histórico (ignorar datas)", required=False)
     lider_contrato = forms.ModelChoiceField(label='Líder de Contrato (opcional)', queryset=User.objects.none(), required=False)

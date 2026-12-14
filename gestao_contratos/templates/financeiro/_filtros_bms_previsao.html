@@ -1,0 +1,33 @@
+<form method="get" class="mb-3" aria-label="Pesquisar BMs">
+  <p class="fw-semibold mb-2">Pesquisar BMs</p>
+  {{ bm_filter_form.non_field_errors }}
+  <div class="row g-3 align-items-end">
+    <div class="col-md-5">
+      <label class="form-label" for="{{ bm_filter_form.fornecedor_bm.id_for_label }}">Fornecedor</label>
+      {{ bm_filter_form.fornecedor_bm }}
+      {{ bm_filter_form.fornecedor_bm.errors }}
+    </div>
+    <div class="col-md-5">
+      <label class="form-label" for="{{ bm_filter_form.situacao_pagamento_bm.id_for_label }}">Aprovação do pagamento</label>
+      {{ bm_filter_form.situacao_pagamento_bm }}
+      {{ bm_filter_form.situacao_pagamento_bm.errors }}
+    </div>
+    <div class="col-md-2"><button type="submit" class="btn btn-primary w-100">Aplicar</button></div>
+  </div>
+  <fieldset class="d-flex flex-wrap gap-3 align-items-center mt-3">
+    <legend class="float-none w-auto fs-6 fw-semibold mb-0">Filtrar BMs por:</legend>
+    <div class="form-check form-check-inline">
+      <input id="bmFiltroPagamento" class="form-check-input" type="radio" name="filtro_bm" value="pagamento" {% if request.GET.filtro_bm != 'medicao' %}checked{% endif %}>
+      <label class="form-check-label" for="bmFiltroPagamento">Data de pagamento do BM</label>
+    </div>
+    <div class="form-check form-check-inline">
+      <input id="bmFiltroMedicao" class="form-check-input" type="radio" name="filtro_bm" value="medicao" {% if request.GET.filtro_bm == 'medicao' %}checked{% endif %}>
+      <label class="form-check-label" for="bmFiltroMedicao">Período de Medição</label>
+    </div>
+  </fieldset>
+  <input type="hidden" name="data_inicial" value="{{ form.data_inicial.value|default:'' }}">
+  <input type="hidden" name="data_limite" value="{{ form.data_limite.value|default:'' }}">
+  <input type="hidden" name="coordenador" value="{{ form.coordenador.value|default:'' }}">
+  <input type="hidden" name="ciclo" value="{{ form.ciclo.value|default:'' }}">
+  <input type="hidden" name="gerente_ciclo" value="{{ form.gerente_ciclo.value|default:'' }}">
+</form>
