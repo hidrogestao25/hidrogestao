@@ -16,7 +16,7 @@ LABELS = dict(sem_ciclo='Programação original', inicial='Programação inicial
     conferencia='Exige conferência', reprovado='Ciclo reprovado — revisão expressa necessária',
     revisao='Condições alteradas — renovar decisões', sem_gerente='Líder de Contrato responsável ausente ou sem competência',
     gerencia='Aguardando nova aprovação do Líder de Contrato', diretoria='Aguardando nova autorização da Diretoria',
-    autorizado='Autorizado no ciclo atual')
+    autorizado='Autorizado no ciclo atual', preservado='Aprovações anteriores preservadas — sem nova rodada de aprovação')
 
 
 def access(user, bm):
@@ -38,13 +38,15 @@ def info(bm, user, *, history=False):
         liquidacao='Integralmente pago' if state['full'] else 'Parcialmente pago' if state['paid_cents']>0 else 'NF cadastrada não paga' if any(not n['cancelada_em'] for n in state['invoices']) else 'Sem NF',
         can_reprogram=user.grupo in {'suprimento','financeiro'} and state['balance_cents']>0,
         can_decide=bool(cycle and ((state['stage']=='gerencia' and manager and manager['id']==user.pk and user.grupo in cycles.RESPONSIBLE_ROLES)
-            or (state['stage']=='diretoria' and user.grupo=='diretoria'))),
+            or cycles.director_change_allowed(state,user))),
         stage_to_decide='gerencia' if state['stage']=='gerencia' else 'diretoria',
         can_revise=bool(cycle and user.grupo=='suprimento' and state['balance_cents']>0 and not state['errors']),
         detail_url=reverse('detalhe_bm_financeiro',args=[bm.pk])+'#programacao-bm',
         previous_date=None, scheduled_date=state['reference'])
     if state['can_reprogram']:
         state['reprogramming']=cycles.reprogramming_plan(cycles.raw_connection(),bm.pk,state=state)
+    from .payment_policy import requires_renewal_on_rescheduling
+    state['renewal_on_rescheduling'] = requires_renewal_on_rescheduling()
     if cycle:
         state['scheduled_date']=cycles.programmed_date(state,cycle)
         if cycle['anterior_id']:
@@ -67,8 +69,9 @@ def info(bm, user, *, history=False):
                 state['pending_reason']='Pagamento pendente — aguardando definição de nova programação no calendário.'
     if history:
         state['history']=list(m.CicloPagamentoBM.objects.filter(bm=bm).select_related('registrado_por','anterior')
-            .prefetch_related('decisoes__registrado_por','pagamentos_vinculados__pagamento__estornos').order_by('-numero')[:50])
+            .prefetch_related('decisoes__registrado_por','revisoes_diretoria__registrado_por','pagamentos_vinculados__pagamento__estornos').order_by('-numero')[:50])
         for item in state['history']:
+            item.preserves_approvals = cycles.preserves_approvals({'tipo': item.tipo})
             item.pago_liquido=sum((link.pagamento.valor-sum((e.valor for e in link.pagamento.estornos.all()),cycles.money(0))
                                   for link in item.pagamentos_vinculados.all()),cycles.money(0))
     return state
@@ -78,7 +81,8 @@ class DecisaoForm(forms.Form):
     acao = forms.ChoiceField(choices=[('aprovar','Aprovar'),('reprovar','Reprovar')],widget=forms.Select(attrs={'class':'form-select'}))
     justificativa = forms.CharField(required=False,max_length=4000,label='Justificativa — obrigatória para reprovar',widget=forms.Textarea(attrs={'class':'form-control','rows':3}))
     versao = forms.CharField(widget=forms.HiddenInput)
-    responsavel = forms.IntegerField(widget=forms.HiddenInput)
+    responsavel = forms.IntegerField(widget=forms.HiddenInput, required=False)
+    versao_decisao = forms.CharField(widget=forms.HiddenInput, required=False)
 
     def clean(self):
         data=super().clean()
@@ -126,7 +130,9 @@ def reprogramar(request,bm_id):
                     expected={key:data[key] for key in initial})
                 created=m.CicloPagamentoBM.objects.get(pk=result['created'][-1])
                 amount=number_format(created.saldo_inclusao,decimal_pos=2,force_grouping=True)
-                messages.success(request,f'BM {bm.numero_bm} reprogramado para {created.data_prevista:%d/%m/%Y}. Saldo: R$ {amount}. Nova aprovação do Líder de Contrato e da Diretoria necessária.')
+                renewal_notice = ('Nova aprovação do Líder de Contrato e da Diretoria necessária.'
+                    if current['renewal_on_rescheduling'] else 'Aprovações anteriores preservadas, sem nova rodada de aprovação.')
+                messages.success(request,f'BM {bm.numero_bm} reprogramado para {created.data_prevista:%d/%m/%Y}. Saldo: R$ {amount}. {renewal_notice}')
                 return HttpResponseRedirect(back)
             except ValidationError as error:
                 form.add_error(None,' '.join(error.messages));status=409
@@ -149,13 +155,18 @@ def decidir(request, ciclo_id, etapa):
         return HttpResponse('Sem competência para decidir este ciclo.',status=403)
     if etapa not in {'gerencia','diretoria'} or current['cycle']['id']!=cycle.pk:
         return HttpResponse('Etapa ou ciclo superado.',status=409)
-    form=DecisaoForm(request.POST or None,initial={'versao':current['version'],'responsavel':current['manager']['id'] if current['manager'] else None})
+    form=DecisaoForm(request.POST or None,initial={'versao':current['version'],'responsavel':current['manager']['id'] if current['manager'] else None,
+                                                'versao_decisao':cycles.decision_version(current)})
     status=200
     if request.method=='POST':
         if form.is_valid():
             data=form.cleaned_data
             try:
-                cycles.decide(cycle.pk,request.user,etapa,data['acao']=='aprovar',data.get('justificativa',''),expected_version=data['versao'],expected_responsible=data['responsavel'])
+                if etapa == 'diretoria' and (current.get('preserves_approvals') or current['decisions'].get('diretoria')):
+                    cycles.change_director(cycle.pk, request.user, data['acao']=='aprovar', data.get('justificativa',''),
+                        expected_version=data['versao'], expected_decision=data.get('versao_decisao'))
+                else:
+                    cycles.decide(cycle.pk,request.user,etapa,data['acao']=='aprovar',data.get('justificativa',''),expected_version=data['versao'],expected_responsible=data['responsavel'])
                 return redirect('detalhe_bm_financeiro',bm_id=bm.pk)
             except ValidationError as error:
                 form.add_error(None,' '.join(error.messages));status=409

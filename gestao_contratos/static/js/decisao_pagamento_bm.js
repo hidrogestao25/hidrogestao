@@ -30,7 +30,7 @@
   function open(url, operation, text, number, context, currentToken = '') {
     const rejecting = operation === 'reprovar_pagamento', editing = operation === 'salvar_justificativa';
     const description = modal.querySelector('[data-bm-payment-description]');
-    if (description) description.textContent = editing ? 'Registre a justificativa da Diretoria para este BM.' : 'Esta decisão autoriza ou bloqueia novas liquidações. O pagamento efetivo é registrado pelo Financeiro, com saldo e comprovante próprios.';
+    if (description) description.textContent = editing ? 'Registre a justificativa da Diretoria para este BM.' : 'Registre a decisão de pagamento da Diretoria. Pagamentos já realizados são preservados. O Financeiro registra o pagamento efetivo conforme as regras vigentes de liberação e saldo.';
     form.reset(); form.action = url.href; action.value = operation; token.value = currentToken;
     reason.value = text; reason.required = rejecting || editing; reason.setCustomValidity('');
     modal.querySelector('[data-bm-payment-label]').textContent = rejecting ? 'Justificativa da reprovação (obrigatória)' : editing ? 'Justificativa' : 'Justificativa da aprovação (opcional)';
@@ -62,7 +62,7 @@
     const operation = trigger.dataset.bmPaymentAction;
     if (!['aprovar_pagamento', 'reprovar_pagamento'].includes(operation)) return;
     const url = new URL(trigger.dataset.bmPaymentUrl, location.href);
-    if (url.origin === location.origin) open(url, operation, trigger.dataset.bmPaymentReason || '', trigger.dataset.bmPaymentNumber, '');
+    if (url.origin === location.origin) open(url, operation, trigger.dataset.bmPaymentReason || '', trigger.dataset.bmPaymentNumber, '', trigger.dataset.bmPaymentToken || '');
   });
   form.addEventListener('submit', event => {
     event.preventDefault();

@@ -142,8 +142,9 @@ class ReprogramacaoIndividualBMTests(BaseUserTestCase):
         self.assertEqual(self.client.get(self.url(other)).status_code,409)
         self.assertFalse(m.CicloPagamentoBM.objects.exists())
 
-    def test_reprovacao_inicial_e_operacional_pendente_continuam_bloqueadas(self):
-        for bm in (self.pending(director='reprovado'),self.bm(value='50000')):
+    def test_reprovacao_diretoria_permite_reprogramar_e_operacional_pendente_continua_bloqueada(self):
+        self.assertEqual(self.client.get(self.url(self.pending(director='reprovado'))).status_code,200)
+        for bm in (self.bm(value='50000'),):
             response=self.client.get(self.url(bm))
             self.assertEqual(response.status_code,409)
             self.assertFalse(response.context['plan']['available'])
@@ -207,13 +208,13 @@ class ReprogramacaoIndividualBMTests(BaseUserTestCase):
         self.assertEqual(m.RegistroAuditoria.objects.filter(operacao_financeira='decisao_bm',object_id=bm.pk).count(),1)
         self.assertEqual(m.DecisaoCicloBM.objects.count(),4)
 
-    def test_reprovacao_do_novo_ciclo_exige_revisao_e_nao_autoriza_documento(self):
+    def test_reprovacao_do_novo_ciclo_permite_reprogramar_e_preserva_historico(self):
         bm=self.pending();self.client.post(self.url(bm),self.payload(bm));first=self.current(bm)
         cycles.decide(first.pk,self.manager,'gerencia',True)
         cycles.decide(first.pk,self.director,'diretoria',False,'Documentação ainda insuficiente')
         bm.refresh_from_db();self.assertEqual(bm.aprovacao_pagamento,'pendente')
         with patch('gestao_contratos.bm_cycles.timezone.localdate',return_value=date(2026,12,21)):
-            response=self.client.get(self.url(bm));self.assertEqual(response.status_code,409)
+            response=self.client.get(self.url(bm));self.assertEqual(response.status_code,200)
         revised=cycles.revise(first.pk,self.supply,'Fornecedor apresentou os documentos pendentes')
         cycles.decide(revised.pk,self.manager,'gerencia',True)
         cycles.decide(revised.pk,self.director,'diretoria',True)

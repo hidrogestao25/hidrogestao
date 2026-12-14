@@ -4022,12 +4022,12 @@ def user_can_approve_bm_payment(user, bm):
     if bm and bm_cycles.enabled():
         current=bm_cycles.head(bm_cycles.raw_connection(),bm.pk)
         if current and current['tipo']!='inicial':
-            return False
+            return bm_cycles.director_change_allowed(bm_cycles.cycle_state(bm_cycles.raw_connection(), bm.pk), user)
     return bool(
         user
         and bm
         and user.grupo == "diretoria"
-        and bm.aprovacao_pagamento == "pendente"
+        and user.is_active
         and (
             operational_requirement_met(bm)
             or (not bm_approvals.shared(bm) and user_can_cover_gerente_contrato(user) and bm.status_gerente == "pendente" and bm.status_coordenador != "reprovado")
@@ -10848,7 +10848,7 @@ def avaliar_bm(request, bm_id):
 
     if acao in {'aprovar_pagamento','reprovar_pagamento'} and bm_cycles.enabled():
         current_cycle=bm_cycles.head(bm_cycles.raw_connection(),bm.pk)
-        if current_cycle and current_cycle['tipo']!='inicial':
+        if current_cycle and current_cycle['tipo']!='inicial' and not bm_cycles.uses_original_director_approval(bm_cycles.raw_connection(), current_cycle):
             return JsonResponse({'success':False,'error':'Este BM foi reapresentado. Registre a decisão da Diretoria no ciclo atual.'},status=409)
 
     if bm_approvals.shared(bm) and acao in ('aprovar','reprovar'):
@@ -10983,8 +10983,10 @@ def avaliar_bm(request, bm_id):
                 "error": "Ação inválida para a diretoria."
             }, status=400)
 
-        if bm.aprovacao_pagamento!='pendente':
-            return JsonResponse({'success':False,'error':'Este BM já recebeu uma decisão de pagamento. Uma revisão do BM deve reabrir a autorização.'},status=409)
+        if bm.aprovacao_pagamento != 'pendente':
+            from .bm_payment_views import payment_info
+            if request.POST.get('token') != payment_info(bm, usuario)['token']:
+                return JsonResponse({'success':False,'error':'Atualize a página para alterar a decisão atual do pagamento.'},status=409)
 
         from .payment_policy import operational_requirement_met, requires_operational_approval
         cobre_gerente = requires_operational_approval() and not bm_approvals.shared(bm) and user_can_cover_gerente_contrato(usuario) and bm_is_operationally_pending(bm)
@@ -11060,7 +11062,7 @@ def avaliar_bm(request, bm_id):
     bm._audit_operation=f'Avaliação de BM: {acao}; pagamento {before["aprovacao_pagamento"]} → {bm.aprovacao_pagamento}; justificativa: {justificativa or "Não informada"}'
     bm.save()
 
-    if user_has_gerente_contrato_role(usuario):
+    if user_has_gerente_contrato_role(usuario) and usuario.grupo != "diretoria":
         try:
             status_coord = bm.status_coordenador
             status_ger = bm.status_gerente
@@ -11106,23 +11108,9 @@ def avaliar_bm(request, bm_id):
                     )
         except Exception as e:
             print("Erro ao enviar e-mail de avaliação:", e)
-    elif usuario.grupo == "diretoria" and bm.aprovacao_pagamento == "reprovado":
-        try:
-            defer_notification(_send_stage_return_notification,
-                f"Pagamento de BM reprovado - Contrato {contrato.num_contrato}",
-                (
-                    f"Olá!\n\n"
-                    f"O pagamento do BM foi reprovado pela Diretoria.\n\n"
-                    f"{referencia_bm}\n"
-                    f"Justificativa: {bm.justificativa_reprovacao_diretor or '-'}\n\n"
-                    "A próxima ação é revisar a informação de pagamento e providenciar os ajustes necessários.\n"
-                    "https://hidrogestao.pythonanywhere.com/"
-                ),
-                _group_emails("suprimento", "financeiro"),
-            )
-        except Exception as e:
-            print("Erro ao enviar e-mail de reprovação de pagamento:", e)
-            messages.error(request, "⚠ Não foi possível enviar o e-mail para Suprimentos.")
+    if usuario.grupo == 'diretoria' and acao == 'reprovar_pagamento':
+        from .bm_notifications import notify_director_rejection
+        notify_director_rejection(bm, usuario, justificativa)
 
     for callback in notifications:transaction.on_commit(callback,robust=True)
 
@@ -12948,6 +12936,7 @@ def financial_kpi_cards(stats):
 
 
 FINANCIAL_HOME_CARDS = (
+    ('reprovados', 'BMs com pagamento reprovado pela Diretoria', 'Reprovações ainda não tratadas; saem ao reprogramar ou aprovar novamente.', 'danger', 'bm', {}),
     ('autorizados', 'BMs aprovados pela Diretoria', 'Autorizações válidas, com ou sem NF e pagamento.', 'success', 'bm', {'autorizacao': 'autorizado'}),
     ('diretoria', 'BMs aguardando Diretoria', 'Aprovados operacionalmente, aguardando autorização de pagamento.', 'warning', 'bm', {'autorizacao': 'diretoria'}),
     ('operacional', 'BMs aguardando avaliação', 'Acompanhamento da aprovação operacional pela liderança ou gerência.', 'primary', 'bm', {'autorizacao': 'operacional'}),
@@ -12969,7 +12958,7 @@ def build_financial_home_context(request):
     counts = data.home_counts()
     cards = financial_home_cards(counts)
     lists = []
-    for key in ('diretoria', 'autorizados', 'operacional', 'pagamento'):
+    for key in ('reprovados', 'diretoria', 'autorizados', 'operacional', 'pagamento'):
         card = next(c for c in cards if c['key'] == key).copy()
         qs = data.queries[key]
         if card['kind'] == 'bm':
@@ -12978,6 +12967,9 @@ def build_financial_home_context(request):
             else:
                 qs = qs.annotate(priority_date=Coalesce('evento__data_entrega', 'os__data_entrega', 'data_pagamento')).order_by('priority_date', 'pk')
             card['rows'] = [fq.bm_row(bm, request.user, request.path) for bm in fq.eager_bms(qs)[:5]]
+            if key == 'reprovados':
+                from .bm_rejections import decorate
+                card['rows'] = [decorate(row) for row in card['rows']]
         else:
             card['rows'] = fq.nf_rows(fq.eager_nfs(qs).order_by('data_pagamento', 'pk')[:5], request.user, request.path)
         lists.append(card)
@@ -12997,6 +12989,9 @@ def financial_selection_context(request, data, key):
     qs = data.queries['atencao_' + kind if key == 'atencao' else key].order_by('-data_pagamento', '-pk')
     page = Paginator(fq.eager_bms(qs) if kind == 'bm' else fq.eager_nfs(qs), 20).get_page(request.GET.get('page'))
     rows = [fq.bm_row(b, request.user, request.get_full_path()) for b in page] if kind == 'bm' else fq.nf_rows(page, request.user, request.get_full_path())
+    if key == 'reprovados':
+        from .bm_rejections import decorate
+        rows = [decorate(row) for row in rows]
     params = request.GET.copy(); params.pop('page', None)
     bm_params = params.copy(); bm_params['registro'] = 'bm'
     nf_params = params.copy(); nf_params['registro'] = 'nf'
@@ -13042,6 +13037,16 @@ def build_financial_dashboard_context(request):
     if not form.is_valid():
         return context
     data = fq.FinancialData(request.user, form.cleaned_data)
+    from .bm_rejections import decorate as rejection_row
+    rejection_query = data.queries['reprovados']
+    rejection_params = form.data.copy()
+    rejection_params['historico'] = 'on'
+    rejection_params['selecao'] = 'reprovados'
+    rejection_params.pop('page', None)
+    context['financial_rejected_card'] = dict(count=rejection_query.count(),
+        rows=[rejection_row(fq.bm_row(bm, request.user, request.get_full_path()))
+              for bm in fq.eager_bms(rejection_query.order_by('-data_aprovacao_diretor','-pk'))[:5]],
+        url=reverse('painel_financeiro') + '?' + rejection_params.urlencode())
     stats = data.indicators()
     queues = financial_page_links(request, form.data)
     for queue in queues:

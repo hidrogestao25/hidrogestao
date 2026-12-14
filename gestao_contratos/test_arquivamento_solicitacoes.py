@@ -77,7 +77,8 @@ class ArquivamentoSolicitacoesTests(BaseUserTestCase):
                 self.assertFalse(obj.arquivada)
                 self.assertEqual(obj.status, "Em análise")
                 self.assertEqual(self.history(obj).count(), 2)
-                self.assertEqual(self.history(obj).last().justificativa, "Substituída")
+                self.assertEqual(self.history(obj).get(detalhes__startswith='solicitacao:arquivamento |').justificativa, "Substituída")
+                self.assertEqual(self.history(obj).get(detalhes__startswith='solicitacao:desarquivamento |').justificativa, "")
 
     def test_cancelar_sem_arquivar_permanece_na_lista(self):
         for model in (SolicitacaoProspeccao, SolicitacaoContrato):

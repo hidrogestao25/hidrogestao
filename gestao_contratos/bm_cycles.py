@@ -231,22 +231,129 @@ def previous_programmed_date(cycle, prior=None):
     return date.fromisoformat(value) if value else date.fromisoformat(prior['data_prevista']) if prior else None
 
 
+def preserves_approvals(cycle):
+    from .payment_policy import requires_renewal_on_rescheduling
+    return bool(cycle and cycle['tipo'] == 'reprogramacao' and not requires_renewal_on_rescheduling())
+
+
+def approval_decisions(db, cycle):
+    """Lê decisões reais anteriores; não copia nem cria uma decisão no sucessor."""
+    decisions = {}
+    sources = {}
+    current = cycle
+    has_revisions = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gestao_contratos_revisaodiretoriaciclobm'").fetchone()
+    while current:
+        actual = rows(db, 'SELECT * FROM gestao_contratos_decisaociclobm WHERE ciclo_id=?', (current['id'],))
+        revision = row(db, 'SELECT * FROM gestao_contratos_revisaodiretoriaciclobm WHERE ciclo_id=? ORDER BY id DESC LIMIT 1', (current['id'],)) if has_revisions else None
+        if revision:
+            actual = [dict(revision, etapa='diretoria', revisao=True)] + [d for d in actual if d['etapa'] != 'diretoria']
+        for decision in actual:
+            if decision['etapa'] not in decisions:
+                decisions[decision['etapa']] = decision
+                sources[decision['etapa']] = current
+        if not preserves_approvals(current) or not current['anterior_id']:
+            break
+        current = row(db, 'SELECT * FROM gestao_contratos_ciclopagamentobm WHERE id=?', (current['anterior_id'],))
+    return decisions, sources
+
+
+def decision_version(state):
+    values = [state['cycle']['id'], state['version'], [(key, d['id'], d.get('revisao', False), d['situacao'], d['registrado_em']) for key, d in sorted(state['decisions'].items())]]
+    return hashlib.sha256(json.dumps(values, default=str).encode()).hexdigest()
+
+
+def director_change_allowed(state, user):
+    if not user or not user.is_active or user.grupo != 'diretoria' or not state.get('cycle') or state['cycle']['tipo'] == 'inicial' or state['errors']:
+        return False
+    if not payment_operational(state['bm']):
+        return False
+    if state.get('preserves_approvals'):
+        return True
+    manager, decision = state['manager'], state['decisions'].get('gerencia')
+    return bool(manager and manager['is_active'] and manager['grupo'] in RESPONSIBLE_ROLES and decision
+        and decision['situacao'] == 'aprovado' and decision['responsavel_id'] == manager['id'] and decision['versao_material'] == state['version'])
+
+
+def change_director(cycle_id, user, approve, reason='', *, expected_version=None, expected_decision=None):
+    from . import models as m
+    cycle = m.CicloPagamentoBM.objects.get(pk=cycle_id)
+    with cycle_transaction(cycle.bm_id, user, 'alterar_diretoria', expected_decision=expected_decision):
+        state = cycle_state(raw_connection(), cycle.bm_id)
+        if state['cycle']['id'] != cycle.pk or not director_change_allowed(state, user):
+            raise ValidationError('A decisão exige Diretoria, ciclo atual e contexto válido.')
+        if expected_version is not None and expected_version != state['version']:
+            raise ValidationError('O BM foi alterado; atualize a página.')
+        if expected_decision != decision_version(state):
+            raise ValidationError('A decisão mudou; atualize a página antes de alterar.')
+        reason = str(reason).strip()
+        if len(reason) > 4000 or (not approve and not reason):
+            raise ValidationError('Informe a justificativa da reprovação, com até 4.000 caracteres.')
+        revision = m.RevisaoDiretoriaCicloBM.objects.create(ciclo=cycle, situacao='aprovado' if approve else 'reprovado',
+            responsavel_id=state['manager']['id'] if state['manager'] else None, saldo_avaliado=money(state['balance_cents']),
+            versao_material=state['version'], justificativa=reason, registrado_por=user)
+        bm = m.BM.objects.get(pk=cycle.bm_id)
+        before = {key: getattr(bm, key) for key in ('aprovacao_pagamento', 'data_aprovacao_diretor', 'justificativa_aprovacao_diretor', 'justificativa_reprovacao_diretor')}
+        bm.aprovacao_pagamento = revision.situacao
+        bm.data_aprovacao_diretor = revision.registrado_em
+        bm.justificativa_aprovacao_diretor = reason or None if approve else None
+        bm.justificativa_reprovacao_diretor = reason if not approve else None
+        def serialized(values):
+            return {key: value.isoformat() if isinstance(value, date) else value for key, value in values.items()}
+        bm._audit_bm_decision = dict(before=dict(ciclo_id=cycle.pk, **serialized(before)),
+            after=dict(ciclo_id=cycle.pk, revisao_id=revision.pk, **serialized({key: getattr(bm, key) for key in before})), reason=reason)
+        bm._audit_operation = f'Alteração da decisão de pagamento pela Diretoria: {before["aprovacao_pagamento"]} → {revision.situacao}'
+        bm.save(update_fields=list(before))
+        if not approve:
+            from .bm_notifications import notify_director_rejection
+            notify_director_rejection(bm, user, reason, cycle)
+        return revision
+
+
+def uses_original_director_approval(db, cycle):
+    return preserves_approvals(cycle) and 'diretoria' not in approval_decisions(db, cycle)[0]
+
+
+def director_rejected(db, bm_id, cycle=None):
+    current = cycle or head(db, bm_id)
+    decisions = approval_decisions(db, current)[0] if current else {}
+    if 'diretoria' in decisions:
+        return decisions['diretoria']['situacao'] == 'reprovado'
+    bm = row(db, 'SELECT aprovacao_pagamento FROM gestao_contratos_bm WHERE id=?', (bm_id,))
+    return bool(bm and bm['aprovacao_pagamento'] == 'reprovado')
+
+
+def manager_rejected(db, cycle):
+    return bool(cycle and approval_decisions(db, cycle)[0].get('gerencia', {}).get('situacao') == 'reprovado')
+
+
+def last_rescheduling(db, cycle):
+    current = cycle
+    while current:
+        if current['tipo'] == 'reprogramacao':
+            return current
+        current = row(db, 'SELECT * FROM gestao_contratos_ciclopagamentobm WHERE id=?', (current['anterior_id'],)) if current['anterior_id'] else None
+    return None
+
+
 def cycle_state(db, bm_id, today=None):
     cycle = head(db, bm_id)
     if cycle is None:
         return dict(stage='sem_ciclo', cycle=None)
     state = financial_state(db, bm_id, today)
-    decisions = {d['etapa']: d for d in rows(db, 'SELECT * FROM gestao_contratos_decisaociclobm WHERE ciclo_id=?', (cycle['id'],))}
+    decisions, sources = approval_decisions(db, cycle)
+    preserved = preserves_approvals(cycle)
     manager = responsible(db,state)
     if state['full']:
         stage = 'liquidado'
     elif state['errors']:
         stage = 'conferencia'
+    elif preserved:
+        stage = 'preservado'
     elif any(d['situacao'] == 'reprovado' for d in decisions.values()):
         stage = 'reprovado'
     elif cycle['tipo'] == 'inicial':
         stage = 'inicial'
-    elif not payment_operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
+    elif not payment_operational(state['bm']):
         stage = 'conferencia'
     elif not manager or not manager['is_active'] or manager['grupo'] not in RESPONSIBLE_ROLES:
         stage = 'sem_gerente'
@@ -258,7 +365,15 @@ def cycle_state(db, bm_id, today=None):
         stage = 'diretoria'
     else:
         stage = 'autorizado'
-    return dict(state, stage=stage, cycle=cycle, decisions=decisions, manager=manager)
+    manager_status = decisions['gerencia']['situacao'] if 'gerencia' in decisions else (
+        'reprovado' if 'reprovado' in (state['bm']['status_coordenador'], state['bm']['status_gerente']) else
+        'aprovado' if operational(state['bm']) else 'pendente')
+    director_status = decisions['diretoria']['situacao'] if 'diretoria' in decisions else state['bm']['aprovacao_pagamento']
+    rescheduling = last_rescheduling(db, cycle)
+    return dict(state, stage=stage, cycle=cycle, decisions=decisions, manager=manager,
+                preserves_approvals=preserved, approval_sources=sources,
+                preserved_manager_status=manager_status, preserved_director_status=director_status,
+                reprogramming_reason=rescheduling['motivo'] if rescheduling else None, has_reprogramming=bool(rescheduling))
 
 
 def payment_error_sql(db, bm_id, amount=None):
@@ -269,6 +384,20 @@ def payment_error_sql(db, bm_id, amount=None):
     if state['cycle']['tipo'] == 'inicial':
         if not requires_director_approval() and state['errors']:
             return 'O ciclo atual do BM exige conferência dos vínculos, valores ou obrigações.'
+        return ''
+    if state['preserves_approvals']:
+        if state['errors']:
+            return 'O ciclo atual do BM exige conferência dos vínculos, valores ou obrigações.'
+        if requires_operational_approval() and (not operational(state['bm']) or state['preserved_manager_status'] != 'aprovado'):
+            return 'O BM exige aprovação operacional válida; a reprogramação preserva as decisões existentes.'
+        if requires_director_approval() and state['preserved_director_status'] != 'aprovado':
+            return 'Pagamento ainda não autorizado pela Diretoria; a reprogramação preserva a decisão anterior.'
+        for stage, required in (('gerencia', requires_operational_approval()), ('diretoria', requires_director_approval())):
+            decision = state['decisions'].get(stage)
+            if required and decision and decision['versao_material'] != state['version']:
+                return 'O contexto do BM foi alterado; confira a validade das decisões preservadas.'
+        if amount is not None and amount > state['balance_cents']:
+            return 'Valor superior ao saldo disponível do BM no ciclo atual.'
         return ''
     if not requires_director_approval():
         # Dispensa de decisões não dispensa conferir a obrigação e o saldo.
@@ -319,6 +448,14 @@ def sql_stage(conn, bm_id):
     return cycle_state(conn.connection, bm_id)['stage']
 
 
+def sql_payment_authorized(conn, bm_id):
+    from .payment_policy import requires_director_approval
+    stage = sql_stage(conn, bm_id)
+    if requires_director_approval() and stage != 'preservado':
+        return int(stage in ('sem_ciclo', 'inicial', 'autorizado', 'liquidado'))
+    return int(not bm_id or not enabled(conn) or not payment_error_sql(conn.connection, bm_id))
+
+
 def period_query(first, last, prefix=''):
     from . import models as m
     from django.db.models import Q, Exists, OuterRef, Func, F, BigIntegerField
@@ -345,7 +482,7 @@ def sql_amount(conn, bm_id, kind):
 
 def apply_filter(queryset, value='', manager=None, prefix=''):
     from . import models as m
-    from django.db.models import Q, Exists, OuterRef, Func, F, CharField, BigIntegerField
+    from django.db.models import Q, Exists, OuterRef, Func, F, CharField, BigIntegerField, BooleanField
     from django.db.models.lookups import In
     key=prefix+'pk'
     if value in {'novos','reprogramados'}:
@@ -360,8 +497,10 @@ def apply_filter(queryset, value='', manager=None, prefix=''):
     elif value=='parciais':
         queryset=queryset.filter(Q(In(Func(F(key),function='hidro_bm_cycle_liquidation',output_field=CharField()),['parcial'])))
     elif value in {'gerencia','diretoria','autorizado','conferencia'}:
-        stages={'gerencia':['gerencia','sem_gerente'],'diretoria':['diretoria'],'autorizado':['autorizado'],'conferencia':['conferencia','reprovado','revisao']}[value]
+        stages={'gerencia':['gerencia','sem_gerente'],'diretoria':['diretoria'],'autorizado':['autorizado','preservado'],'conferencia':['conferencia','reprovado','revisao']}[value]
         queryset=queryset.filter(Q(In(Func(F(key),function='hidro_bm_cycle_stage',output_field=CharField()),stages)))
+        if value == 'autorizado':
+            queryset = queryset.filter(Q(Func(F(key), function='hidro_bm_cycle_authorized', output_field=BooleanField())))
     if manager:
         try:
             manager_id=int(getattr(manager,'pk',manager))
@@ -410,6 +549,7 @@ def operator(user, supply_only=False):
 
 def reprogramming_plan(db, bm_id, *, state=None, today=None):
     """Consulta a próxima programação, sem exigir ou criar um ciclo inicial."""
+    from .payment_policy import allows_early_rescheduling
     today=today or timezone.localdate()
     state=state or financial_state(db,bm_id,today)
     current=head(db,bm_id)
@@ -422,14 +562,12 @@ def reprogramming_plan(db, bm_id, *, state=None, today=None):
         result['reason']='BM sem saldo pendente para reprogramar.'
     elif not previous or not state['reference']:
         result['reason']='Informe a Data de pagamento no cadastro do BM.'
-    elif previous>=today:
+    elif previous>=today and not allows_early_rescheduling() and not director_rejected(db, bm_id, current):
         result['reason']='A data da programação vigente ainda não passou.'
     elif not payment_operational(state['bm']):
         result['reason']='Conclua a aprovação operacional do BM antes de reprogramar.'
-    elif state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
-        result['reason']='A autorização inicial foi reprovada. Revise o BM antes de reprogramar.'
-    elif current and db.execute("SELECT 1 FROM gestao_contratos_decisaociclobm WHERE ciclo_id=? AND situacao='reprovado'",(current['id'],)).fetchone():
-        result['reason']='Ciclo reprovado: exige revisão expressa pelo Suprimento.'
+    elif manager_rejected(db, current):
+        result['reason']='A liderança reprovou o ciclo: exige revisão expressa pelo Suprimento.'
     else:
         floor=max(today,previous+timedelta(days=1),state['not_before'] or state['reference'])
         calendar=row(db,'SELECT id,data_pagamento FROM gestao_contratos_calendariopagamento WHERE data_pagamento>=? ORDER BY data_pagamento LIMIT 1',(floor.isoformat(),))
@@ -442,6 +580,7 @@ def reprogramming_plan(db, bm_id, *, state=None, today=None):
 
 def process_bm(bm_id, user=None, today=None, reason='', *, reprogram_only=False, expected=None):
     from . import models as m
+    from .payment_policy import allows_early_rescheduling
     if user is not None:
         operator(user)
     today = today or timezone.localdate()
@@ -468,12 +607,12 @@ def process_bm(bm_id, user=None, today=None, reason='', *, reprogram_only=False,
             created.append(initial.pk)
             current = head(db, bm_id)
         previous=programmed_date(state,current)
-        if previous >= today:
+        if previous >= today and not (allows_early_rescheduling() and user is not None) and not director_rejected(db, bm_id, current):
             return dict(created=created, reason='Programação vigente.')
-        if not payment_operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
+        if not payment_operational(state['bm']):
             return dict(created=created, reason='Aprovações iniciais ainda não concluídas; não são substituídas por outro ciclo.')
-        if db.execute("SELECT 1 FROM gestao_contratos_decisaociclobm WHERE ciclo_id=? AND situacao='reprovado'", (current['id'],)).fetchone():
-            return dict(created=created, reason='Ciclo reprovado: exige revisão expressa, não simples troca de data.')
+        if manager_rejected(db, current):
+            return dict(created=created, reason='Ciclo reprovado pela liderança: exige revisão expressa, não simples troca de data.')
         floor = max(today, previous + timedelta(days=1), state['not_before'] or state['reference'])
         calendar = m.CalendarioPagamento.objects.filter(data_pagamento__gte=floor).order_by('data_pagamento').first()
         if calendar is None:
@@ -483,7 +622,8 @@ def process_bm(bm_id, user=None, today=None, reason='', *, reprogram_only=False,
             saldo_inclusao=money(state['balance_cents']), contexto_inclusao=snapshot(state),
             versao_material=state['version'], motivo=str(reason or '').strip(), registrado_por=user)
         created.append(new.pk)
-        return dict(created=created, reason='Reprogramado: novas decisões gerencial e da Diretoria são obrigatórias.')
+        return dict(created=created, reason='Reprogramado: aprovações anteriores preservadas, sem nova rodada de aprovação.'
+                    if preserves_approvals(head(db, bm_id)) else 'Reprogramado: novas decisões gerencial e da Diretoria são obrigatórias.')
 
 
 def record_first_director_authorization(bm, user, decision, reason):
@@ -500,7 +640,7 @@ def record_first_director_authorization(bm, user, decision, reason):
             or not m.DecisaoCicloBM.objects.filter(pk=decision.pk,ciclo__bm_id=bm.pk,etapa='diretoria',
                 situacao='aprovado',registrado_por_id=user.pk).exists()):
         raise PermissionDenied('A primeira autorização exige decisão real da Diretoria no ciclo atual.')
-    if bm.aprovacao_pagamento!='pendente':
+    if bm.aprovacao_pagamento=='aprovado':
         return
     fields=('status_coordenador','status_gerente','aprovacao_pagamento','data_aprovacao_diretor',
             'justificativa_aprovacao_diretor','justificativa_reprovacao_diretor')
@@ -509,7 +649,7 @@ def record_first_director_authorization(bm, user, decision, reason):
         contrato_financeiro_id=bm.contrato_financeiro.pk,evento_id=bm.evento_id,os_id=bm.os_id,
         ciclo_id=decision.ciclo_id,decisao_ciclo_id=decision.pk)
     instant=decision.registrado_em
-    m.BM.objects.filter(pk=bm.pk,aprovacao_pagamento='pendente').update(aprovacao_pagamento='aprovado',
+    m.BM.objects.filter(pk=bm.pk,aprovacao_pagamento=bm.aprovacao_pagamento).update(aprovacao_pagamento='aprovado',
         data_aprovacao_diretor=instant,justificativa_aprovacao_diretor=reason or None,justificativa_reprovacao_diretor=None)
     after=dict(before,aprovacao_pagamento='aprovado',data_aprovacao_diretor=instant.isoformat(),
         justificativa_aprovacao_diretor=reason or None,justificativa_reprovacao_diretor=None)
@@ -542,7 +682,7 @@ def decide(cycle_id, user, stage, approve, reason='', *, expected_version=None, 
                 raise PermissionDenied('A autorização do ciclo cabe à Diretoria.')
         else:
             raise ValidationError('Etapa inválida.')
-        if current['errors'] or not payment_operational(current['bm']) or current['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
+        if current['errors'] or not payment_operational(current['bm']):
             raise ValidationError('BM/origem exige conferência ou conclusão das aprovações iniciais.')
         if current['stage'] not in ({'gerencia'} if stage == 'gerencia' else {'diretoria'}):
             raise ValidationError('Esta decisão não está disponível; confira reprovações, revisão material ou decisões já registradas.')
@@ -554,6 +694,9 @@ def decide(cycle_id, user, stage, approve, reason='', *, expected_version=None, 
             versao_material=current['version'], justificativa=reason, registrado_por=user)
         if stage=='diretoria' and approve:
             record_first_director_authorization(bm,user,decision,reason)
+        if stage == 'diretoria' and not approve:
+            from .bm_notifications import notify_director_rejection
+            notify_director_rejection(bm, user, reason, cycle)
         return decision
 
 

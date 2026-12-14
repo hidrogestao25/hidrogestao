@@ -26,6 +26,23 @@ def validate_record(db, kind, encoded):
         return '' if payment and payment['tipo'] == 'pagamento' and current and current['id'] == value['ciclo_id'] else 'Pagamento/ciclo incompatível.'
     if value.get('registrado_por_id') != mode.get('actor'):
         return 'Autoria incompatível com o contexto da operação.'
+    if kind == 'revisao_diretoria':
+        from types import SimpleNamespace
+        cycle = c.row(db, 'SELECT * FROM gestao_contratos_ciclopagamentobm WHERE id=?', (value['ciclo_id'],))
+        if mode.get('operation') != 'alterar_diretoria' or not actor or not cycle or cycle['bm_id'] != mode.get('bm_id'):
+            return 'Alteração exige fluxo autenticado da Diretoria.'
+        state = c.cycle_state(db, cycle['bm_id'])
+        if state['cycle']['id'] != cycle['id'] or not c.director_change_allowed(state, SimpleNamespace(**actor)):
+            return 'Ciclo superado ou contexto sem competência para alterar a decisão.'
+        if mode.get('expected_decision') != c.decision_version(state):
+            return 'Decisão superada; atualize antes de alterar.'
+        if value['versao_material'] != state['version'] or c.cents(value['saldo_avaliado']) != state['balance_cents']:
+            return 'Valor/contexto divergente da alteração.'
+        if value['responsavel_id'] != (state['manager']['id'] if state['manager'] else None):
+            return 'Responsável divergente do vínculo atual.'
+        if value['situacao'] not in {'aprovado', 'reprovado'} or len(value['justificativa']) > 4000 or (value['situacao'] == 'reprovado' and not value['justificativa'].strip()):
+            return 'Justificativa obrigatória para reprovar.'
+        return ''
     if kind == 'programacao':
         if mode.get('operation') not in {'processar', 'revisar'} or value['bm_id'] != mode.get('bm_id'):
             return 'Ciclo exige processamento transacional autorizado.'
@@ -57,13 +74,14 @@ def validate_record(db, kind, encoded):
                 if mode['operation'] != 'revisar' or not str(value['motivo']).strip() or value['data_prevista'] != scheduled.isoformat() or value['calendario_id'] != calendar_id:
                     return 'Revisão exige justificativa e preservação da data programada.'
             elif value['tipo'] == 'reprogramacao':
+                from .payment_policy import allows_early_rescheduling
                 previous_date=c.programmed_date(state,previous)
-                if previous_date >= today:
+                if previous_date >= today and not (allows_early_rescheduling() and actor is not None) and not c.director_rejected(db, value['bm_id'], previous):
                     return 'A programação anterior ainda não encerrou.'
-                if not c.payment_operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
+                if not c.payment_operational(state['bm']):
                     return 'Primeiras aprovações ainda não concluídas.'
-                if db.execute("SELECT 1 FROM gestao_contratos_decisaociclobm WHERE ciclo_id=? AND situacao='reprovado'", (previous['id'],)).fetchone():
-                    return 'Reprovação exige revisão expressa; não pode ser apagada pela troca de data.'
+                if c.manager_rejected(db, previous):
+                    return 'Reprovação da liderança exige revisão expressa; não pode ser apagada pela troca de data.'
                 floor = max(today, previous_date + timedelta(days=1), state['not_before'] or state['reference'])
                 calendar = c.row(db, 'SELECT * FROM gestao_contratos_calendariopagamento WHERE data_pagamento>=? ORDER BY data_pagamento LIMIT 1', (floor.isoformat(),))
                 if not calendar or value['calendario_id'] != calendar['id'] or value['data_prevista'] != calendar['data_pagamento']:
@@ -84,7 +102,7 @@ def validate_record(db, kind, encoded):
         state = c.cycle_state(db, cycle['bm_id'])
         if state['cycle']['id'] != cycle['id'] or state['errors'] or state['balance_cents'] <= 0:
             return 'Ciclo superado, sem saldo ou com impedimento.'
-        if not c.payment_operational(state['bm']) or state['bm']['aprovacao_pagamento'] not in {'pendente','aprovado'}:
+        if not c.payment_operational(state['bm']):
             return 'BM exige conclusão das aprovações iniciais.'
         manager = state['manager']
         if not manager or value['responsavel_id'] != manager['id']:

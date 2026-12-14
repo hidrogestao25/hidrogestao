@@ -10,6 +10,14 @@ def requires_director_approval():
     return bool(getattr(settings, 'FINANCEIRO_EXIGIR_APROVACAO_DIRETORIA', True))
 
 
+def requires_renewal_on_rescheduling():
+    return bool(getattr(settings, 'FINANCEIRO_RENOVAR_APROVACOES_REPROGRAMACAO', True))
+
+
+def allows_early_rescheduling():
+    return bool(getattr(settings, 'FINANCEIRO_PERMITIR_REPROGRAMACAO_ANTECIPADA', False))
+
+
 def director_requirement_met(bm):
     return bool(bm and (not requires_director_approval() or bm.aprovacao_pagamento == 'aprovado'))
 

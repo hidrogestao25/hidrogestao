@@ -4,6 +4,7 @@
 <a class="btn btn-sm btn-outline-success mb-3" href="{% url 'contas_a_pagar' %}">Contas a Pagar</a>
 {% include 'financeiro/_filtros.html' %}
 {% if financial_stats %}
+{% include 'financeiro/_reprovacoes_diretoria.html' %}
 <p class="small text-muted mb-2"><i class="bi bi-calendar3"></i> {{ financial_period }} · Valores dos registros filtrados; os indicadores representam etapas diferentes e não devem ser somados.</p>
 <div class="row g-3 mb-4">{% for card in financial_kpis %}<div class="col-12 col-sm-6 col-xl-3"><div class="card fin-kpi h-100"><div class="card-body"><div class="small fw-semibold text-muted">{{ card.label }}</div><div class="fin-kpi-value">R$ {{ card.value|floatformat:2 }}</div><p class="small text-muted mb-0">{{ card.help }}</p></div></div></div>{% endfor %}</div>
 {% include 'financeiro/_selecao_painel.html' %}

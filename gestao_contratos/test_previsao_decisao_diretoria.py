@@ -84,7 +84,7 @@ class PrevisaoDiretoriaTests(BaseUserTestCase):
         bm=self.bm(operational='aprovado')
         self.assertEqual(self.post(bm,'aprovar_pagamento').status_code,200)
         bm.refresh_from_db();self.assertEqual(bm.aprovacao_pagamento,'aprovado')
-        self.assertFalse(self.current(bm)['can_decide'])
+        self.assertTrue(self.current(bm)['can_decide'])
         self.assertEqual(self.current(bm)['status'],'aprovado')
         self.assertEqual(m.RegistroAuditoria.objects.filter(object_id=bm.pk,operacao_financeira='decisao_bm').count(),1)
 
@@ -158,13 +158,13 @@ class PrevisaoDiretoriaTests(BaseUserTestCase):
         self.assertEqual(self.post(bm,'aprovar_pagamento','OS conferida').status_code,200)
         bm.refresh_from_db();self.assertEqual(bm.justificativa_aprovacao_diretor,'OS conferida')
 
-    def test_tags_substituem_botoes_apos_decisao_e_outros_perfis_so_consultam(self):
+    def test_tags_e_botoes_permanecem_apos_decisao_e_outros_perfis_so_consultam(self):
         bm=self.bm(operational='aprovado',data_aprovacao_gerente='2026-11-01T12:00:00Z')
         self.post(bm,'reprovar_pagamento','Motivo visível')
         params={'data_inicial':'2026-01-01','data_limite':'2026-12-31'}
         response=self.client.get(reverse('previsao_pagamentos'),params)
         self.assertContains(response,'<span class="badge bg-danger">Reprovado</span>',html=True)
-        self.assertNotContains(response,'data-bm-forecast-action="aprovar_pagamento"')
+        self.assertContains(response,'data-bm-forecast-action="aprovar_pagamento"')
         self.assertContains(response,'Motivo visível')
         self.client.force_login(self.finance)
         response=self.client.get(reverse('previsao_pagamentos'),params)

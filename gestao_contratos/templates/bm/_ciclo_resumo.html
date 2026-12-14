@@ -9,7 +9,7 @@
   <div><strong>Saldo: R$ {{ ciclo.balance|floatformat:2 }}</strong></div>
   <div>{{ ciclo.label }}</div>
   {% if ciclo.pending_reason %}<div class="text-warning-emphasis">{{ ciclo.pending_reason }}</div>{% endif %}
-  {% if ciclo.cycle.anterior_id %}<div>Liderança: {{ ciclo.decisions.gerencia.situacao|default:'pendente' }} · Diretoria: {{ ciclo.decisions.diretoria.situacao|default:'pendente' }}</div>{% endif %}
+  {% if ciclo.cycle.anterior_id %}<div>{% if ciclo.preserves_approvals %}Aprovações preservadas · Liderança: {{ ciclo.preserved_manager_status }} · Diretoria: {{ ciclo.preserved_director_status }}{% else %}Liderança: {{ ciclo.decisions.gerencia.situacao|default:'pendente' }} · Diretoria: {{ ciclo.decisions.diretoria.situacao|default:'pendente' }}{% endif %}</div>{% endif %}
   {% if ciclo.cycle.anterior_id %}<div>{{ ciclo.cycle.motivo|default:'Pagamento não realizado no ciclo anterior — motivo não informado.' }}</div>{% endif %}
   {% for error in ciclo.errors %}<div class="text-warning-emphasis">{{ error }}</div>{% endfor %}
   <a href="{{ ciclo.detail_url }}">Programação e histórico</a>
@@ -21,6 +21,6 @@
       <div class="text-muted mt-1">{{ ciclo.reprogramming.reason }}</div>
     {% endif %}
   {% endif %}
-  {% if ciclo.can_decide %}<a class="btn btn-sm btn-outline-primary mt-1" href="{% url 'decidir_ciclo_bm' ciclo.cycle.id ciclo.stage_to_decide %}">{% if ciclo.stage_to_decide == 'gerencia' %}Reaprovar ciclo{% else %}Autorizar ciclo{% endif %}</a>{% endif %}
+  {% if ciclo.can_decide %}<a class="btn btn-sm btn-outline-primary mt-1" href="{% url 'decidir_ciclo_bm' ciclo.cycle.id ciclo.stage_to_decide %}">{% if ciclo.stage_to_decide == 'gerencia' %}Reaprovar ciclo{% elif ciclo.preserves_approvals or ciclo.decisions.diretoria %}Alterar decisão de pagamento{% else %}Autorizar ciclo{% endif %}</a>{% endif %}
 </div>
 {% endif %}

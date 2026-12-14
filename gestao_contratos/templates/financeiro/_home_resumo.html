@@ -29,6 +29,7 @@
                 <div class="small"><strong>{% if row.kind == 'bm' %}BM {{ row.number }} · participação #{{ row.id }}{% else %}NF #{{ row.id }} · BM {{ row.number }}{% endif %}</strong><br>{{ row.supplier.nome|default:'Fornecedor a conferir' }}<br>Contrato {{ row.contract.num_contrato|default:'a conferir' }} · {{ row.project.cod_projeto|default:'Projeto a conferir' }}<br>{% if row.kind == 'bm' %}Medido{% else %}Valor da NF{% endif %}: <strong>R$ {{ row.value|floatformat:2 }}</strong><br>
                   {% if list.key == 'autorizados' %}Autorização: {{ row.record.data_aprovacao_diretor|date:'d/m/Y'|default:'data não registrada' }}<br><span class="badge {% if row.record.has_nf %}bg-secondary{% else %}bg-info text-dark{% endif %}">{% if row.record.has_nf %}NF vinculada{% else %}Sem NF vinculada{% endif %}</span>{% else %}Data de referência: {{ row.date|date:'d/m/Y' }}<br><span class="badge bg-secondary">{% if row.kind == 'nf' %}{{ row.status }}{% else %}Operacional: {{ row.operational }} · Diretoria: {{ row.director }}{% endif %}</span>{% endif %}
                 </div>
+                {% if list.key == 'reprovados' %}<div class="small mt-2"><strong>Justificativa da Diretoria:</strong> {{ row.rejection.reason|default:'Não informada no histórico.'|linebreaksbr }}{% if row.rejection.date %}<br>Reprovado em {{ row.rejection.date|date:'d/m/Y H:i' }}{% endif %}</div>{% endif %}
                 <a class="btn btn-sm btn-outline-primary align-self-start" href="{{ row.detail_url }}">Consultar</a>
               </div>
             </li>

@@ -10,7 +10,7 @@
     <dt class="col-md-4">Pago líquido de estornos</dt><dd class="col-md-8">R$ {{ ciclo.paid|floatformat:2 }}</dd>
     <dt class="col-md-4">Saldo a reapresentar</dt><dd class="col-md-8"><strong>R$ {{ ciclo.balance|floatformat:2 }}</strong></dd>
   </dl>
-  <p class="alert alert-info">A reprogramação preserva o BM, as NFs, os pagamentos e as decisões anteriores. O saldo será submetido à aprovação do Líder de Contrato e à autorização da Diretoria na nova programação.</p>
+  <p class="alert alert-info">A reprogramação preserva o BM, as NFs, os pagamentos e as decisões anteriores. {% if ciclo.renewal_on_rescheduling %}O saldo será submetido à aprovação do Líder de Contrato e à autorização da Diretoria na nova programação.{% else %}As aprovações existentes serão mantidas, sem reiniciar a aprovação do Líder de Contrato ou da Diretoria.{% endif %}</p>
   {% if not plan.available %}<p class="alert alert-warning">{{ plan.reason }}</p>{% endif %}
   <form method="post">
     {% csrf_token %}<input type="hidden" name="next" value="{{ back }}">

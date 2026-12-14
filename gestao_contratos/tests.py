@@ -99,7 +99,8 @@ User = get_user_model()
 
 # Regressões existentes conservam a política definitiva; a carga histórica é
 # exercitada separadamente com override_settings nos testes específicos.
-@override_settings(FINANCEIRO_EXIGIR_APROVACAO_OPERACIONAL=True, FINANCEIRO_EXIGIR_APROVACAO_DIRETORIA=True)
+@override_settings(FINANCEIRO_EXIGIR_APROVACAO_OPERACIONAL=True, FINANCEIRO_EXIGIR_APROVACAO_DIRETORIA=True,
+                   FINANCEIRO_RENOVAR_APROVACOES_REPROGRAMACAO=True, FINANCEIRO_PERMITIR_REPROGRAMACAO_ANTECIPADA=False)
 class BaseUserTestCase(TestCase):
     def seed_legacy_origin_payments(self):
         """Somente fixtures: os antigos valores esperados agora têm NF e abertura explícita."""

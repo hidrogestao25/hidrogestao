@@ -168,7 +168,8 @@
                     {% if bm.pagamento_diretoria.can_decide %}
                       <button type="button" class="btn btn-sm btn-success" data-bm-forecast-action="aprovar_pagamento">Aprovar Pagamento</button>
                       <button type="button" class="btn btn-sm btn-danger" data-bm-forecast-action="reprovar_pagamento">Reprovar Pagamento</button>
-                    {% elif bm.pagamento_diretoria.status == 'aprovado' %}<span class="badge bg-success">Aprovado</span>
+                    {% endif %}
+                    {% if bm.pagamento_diretoria.status == 'aprovado' %}<span class="badge bg-success">Aprovado</span>
                     {% elif bm.pagamento_diretoria.status == 'reprovado' %}<span class="badge bg-danger">Reprovado</span>
                     {% endif %}
                     {% if bm.evento_id %}<a href="{% url 'detalhes_entrega' bm.evento_id %}" target="_blank" class="btn btn-sm btn-outline-success">Ver Detalhes</a>

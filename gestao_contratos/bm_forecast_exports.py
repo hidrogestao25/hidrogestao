@@ -59,8 +59,12 @@ def export_bms(user,bms,approval_map,*,first,last,mode,notice=''):
         if bm.aprovacao_pagamento=='aprovado' and bm.justificativa_aprovacao_diretor:
             director+='\nJustificativa: '+bm.justificativa_aprovacao_diretor
         receipt=getattr(bm,'medicao_recebimento',None)
+        receipt_text = receipt.texto_exportacao if receipt else ''
+        cycle_info = getattr(bm, 'ciclo_contexto', None)
+        if cycle_info and cycle_info.get('has_reprogramming'):
+            receipt_text += ('\n\n' if receipt_text else '') + 'Motivo da reprogramação:\n' + (cycle_info.get('reprogramming_reason') or 'Motivo não informado.')
         records.append([contract.empresa_terceira.nome if contract and contract.empresa_terceira_id else '',
-            origin.descricao if origin else '',bm.observacao or '',receipt.texto_exportacao if receipt else '',bm.projeto_referencia,bm.lider_contrato_referencia,
+            origin.descricao if origin else '',bm.observacao or '',receipt_text,bm.projeto_referencia,bm.lider_contrato_referencia,
             planned,bm.valor_pago,bm.data_pagamento,operational,
             director,'Sim' if bm.pk in has_nf else 'Não',paid_date,bm.justificativa_reprovacao_gerente or ''])
     book=Workbook(write_only=True)
@@ -69,7 +73,7 @@ def export_bms(user,bms,approval_map,*,first,last,mode,notice=''):
     if bm_cycles.enabled():
         scoped={bm.pk:bm for bm in bms if getattr(bm,'ciclo_contexto',None)}
         history=m.CicloPagamentoBM.objects.filter(bm_id__in=scoped).select_related('anterior','registrado_por').prefetch_related(
-            'decisoes__registrado_por','pagamentos_vinculados__pagamento__estornos').order_by('bm_id','numero')
+            'decisoes__registrado_por','revisoes_diretoria__registrado_por','pagamentos_vinculados__pagamento__estornos').order_by('bm_id','numero')
         if history.count()>20000:
             raise ValidationError('Refine os filtros: a exportação suporta até 20.000 ciclos históricos de BM.')
         cycle_records=[]
@@ -78,9 +82,15 @@ def export_bms(user,bms,approval_map,*,first,last,mode,notice=''):
             decisions={d.etapa:d for d in cycle.decisoes.all()}
             def decision_text(stage):
                 decision=decisions.get(stage)
-                return (f'{decision.get_situacao_display()} — {decision.registrado_por} (ID {decision.registrado_por_id}) — '
+                text = (f'{decision.get_situacao_display()} — {decision.registrado_por} (ID {decision.registrado_por_id}) — '
                         f'{timezone.localtime(decision.registrado_em):%d/%m/%Y %H:%M}\n{decision.justificativa}') if decision else (
-                        'Aprovação inicial preservada no BM' if cycle.tipo=='inicial' else 'Sem decisão neste ciclo')
+                        'Aprovação inicial preservada no BM' if cycle.tipo=='inicial' else
+                        'Aprovações anteriores preservadas; sem nova rodada de aprovação'
+                        if bm_cycles.preserves_approvals({'tipo': cycle.tipo}) else 'Sem decisão neste ciclo')
+                if stage == 'diretoria':
+                    for revision in cycle.revisoes_diretoria.all():
+                        text += f'\nAlteração: {revision.get_situacao_display()} — {revision.registrado_por} — {timezone.localtime(revision.registrado_em):%d/%m/%Y %H:%M}\n{revision.justificativa}'
+                return text
             linked=sum(link.pagamento.centavos-sum(e.centavos for e in link.pagamento.estornos.all()) for link in cycle.pagamentos_vinculados.all())
             cycle_records.append([bm.pk,bm.numero_bm,bm.contrato_financeiro.empresa_terceira.nome,bm.contrato_financeiro.num_contrato,
                 bm.projeto_referencia,cycle.numero,cycle.get_tipo_display(),bm_cycles.previous_programmed_date(

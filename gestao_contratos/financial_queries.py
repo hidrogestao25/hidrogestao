@@ -16,6 +16,7 @@ from django.urls import reverse
 from . import models as m
 from . import payment_queries as pq
 from . import bm_cycles
+from .bm_rejections import pending_query as rejection_pending_query
 from .payment_policy import operational_requirement_met, requires_operational_approval, director_requirement_met, requires_director_approval
 from .permissions import GLOBAL_ROLES, is_internal, can_change_nf, can_view_object, can_access_document, bm_has_valid_operational_approval
 
@@ -271,6 +272,7 @@ class FinancialData:
         self.payments=in_period(m.PagamentoNF.objects.filter(nf_id__in=self.nfs_scope.values('pk')),filters,'data_pagamento')
         bm_attention, nf_attention = bm_attention_query(), nf_attention_query()
         self.queries = {
+            'reprovados': self.bms_scope.filter(rejection_pending_query()),
             "aprovacao": self.bms.filter(~bm_attention & ~authorized_query()),
             "sem_nf": self.bms.filter(~bm_attention & authorized_query(), has_nf=False),
             "autorizacao": self.nfs.filter(~nf_attention & ~authorized_query("bm__"), ledger_balance_cents__gt=0),
@@ -284,6 +286,7 @@ class FinancialData:
     def home_counts(self):
         """Contagens de participações/lançamentos, sem somas ou planejamento."""
         counts = self.bms.aggregate(
+            reprovados=Count('pk', filter=rejection_pending_query()),
             **{key: Count("pk", filter=condition) for key, condition in bm_home_stages().items()},
             sem_nf=Count("pk", filter=~bm_attention_query() & authorized_query() & Q(has_nf=False)),
             atencao_bm=Count("pk", filter=bm_attention_query()),

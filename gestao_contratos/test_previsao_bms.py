@@ -29,7 +29,7 @@ class PrevisaoBMsTests(BaseUserTestCase):
         self.assertContains(response,f'href="{target}"')
         self.assertContains(self.client.get(target),'data-bm-payment-action="aprovar_pagamento"')
 
-    def test_atalho_aprovar_os_nao_aparece_para_outro_perfil_ou_bm_decidido(self):
+    def test_atalho_os_restrito_a_diretoria_permanece_apos_decisao(self):
         director=self.create_user('previsao_diretoria_sem_acao','diretoria')
         manager=self.create_user('previsao_gerente_sem_acao','gerente_contrato')
         bm=self.bm(os=True,operational='aprovado',data_aprovacao_gerente=timezone.make_aware(datetime(2026,11,15,12)))
@@ -46,8 +46,8 @@ class PrevisaoBMsTests(BaseUserTestCase):
         for status in ('aprovado','reprovado'):
             m.BM.objects.filter(pk=bm.pk).update(aprovacao_pagamento=status)
             response=self.client.get(reverse('previsao_pagamentos'),filters)
-            self.assertNotContains(response,'Aprovar Pagamento')
-            self.assertContains(response,reverse('detalhes_os',args=[self.order.pk]))
+            self.assertContains(response,'Aprovar Pagamento')
+            self.assertContains(response,reverse('detalhe_bm_financeiro',args=[bm.pk]))
 
     def approved(self,day=date(2026,9,10),**extra):
         return self.bm(operational='aprovado',director='aprovado',

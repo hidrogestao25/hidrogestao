@@ -1,0 +1,26 @@
+{% if financial_rejected_card %}
+<section class="card fin-section mb-4" data-financial-director-rejections>
+  <div class="card-header text-bg-danger d-flex justify-content-between align-items-center gap-2">
+    <h2 class="h5 mb-0">BMs com pagamento reprovado pela Diretoria</h2><span class="badge text-bg-light">{{ financial_rejected_card.count }}</span>
+  </div>
+  <div class="card-body">
+    <p class="small text-muted">Pendências de todo o histórico, conforme os filtros de fornecedor e contrato. O BM sai desta lista após reprogramação ou nova aprovação.</p>
+    <ul class="list-group list-group-flush">
+      {% for row in financial_rejected_card.rows %}
+      <li class="list-group-item px-0">
+        <div class="d-flex flex-wrap justify-content-between gap-2">
+          <div><strong>BM {{ row.number }} · participação #{{ row.id }}</strong><br>{{ row.supplier.nome }} · Contrato {{ row.contract.num_contrato }}<br>Projeto {{ row.project.cod_projeto|default:'não informado' }}
+            {% if row.rejection.date %}<div class="small text-muted">Reprovado em {{ row.rejection.date|date:'d/m/Y H:i' }}</div>{% endif %}
+            <div class="small mt-1"><strong>Justificativa:</strong> {{ row.rejection.reason|default:'Não informada no histórico.'|linebreaksbr }}</div>
+          </div>
+          <div class="d-flex flex-wrap gap-2 align-items-start"><a class="btn btn-sm btn-outline-primary" href="{{ row.detail_url }}">Consultar BM</a>
+            {% if row.ciclo.can_reprogram and row.ciclo.reprogramming.available %}<a class="btn btn-sm btn-outline-danger" href="{% url 'reprogramar_bm' row.id %}?next={{ request.get_full_path|urlencode }}">Reprogramar BM para {{ row.ciclo.reprogramming.next_date|date:'d/m/Y' }}</a>{% endif %}
+          </div>
+        </div>
+      </li>
+      {% empty %}<li class="list-group-item px-0 text-muted">Nenhum BM com reprovação pendente de tratamento.</li>{% endfor %}
+    </ul>
+  </div>
+  <div class="card-footer d-flex justify-content-between"><small class="text-muted">Até 5 registros</small><a href="{{ financial_rejected_card.url }}">Ver todos</a></div>
+</section>
+{% endif %}

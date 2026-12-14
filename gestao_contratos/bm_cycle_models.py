@@ -67,6 +67,20 @@ class DecisaoCicloBM(ImmutableFinancialRecord):
         return f'Ciclo #{self.ciclo_id} · {self.get_etapa_display()} · {self.get_situacao_display()}'
 
 
+class RevisaoDiretoriaCicloBM(ImmutableFinancialRecord):
+    """Nova decisão da Diretoria, sem reescrever a decisão anterior do ciclo."""
+    ciclo = models.ForeignKey(CicloPagamentoBM, on_delete=models.PROTECT, related_name='revisoes_diretoria')
+    situacao = models.CharField(max_length=10, choices=[('aprovado', 'Aprovado'), ('reprovado', 'Reprovado')])
+    responsavel = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    saldo_avaliado = models.DecimalField(max_digits=14, decimal_places=2)
+    versao_material = models.CharField(max_length=64)
+    justificativa = models.TextField(blank=True, default='')
+
+    class Meta:
+        ordering = ['registrado_em', 'pk']
+        constraints = [models.CheckConstraint(condition=models.Q(saldo_avaliado__gte=0), name='revisao_diretoria_saldo_nao_negativo')]
+
+
 class PagamentoCicloBM(models.Model):
     """Somente vínculo histórico; não duplica valor, comprovante ou data de caixa."""
     pagamento = models.OneToOneField('PagamentoNF', on_delete=models.PROTECT, related_name='ciclo_bm')

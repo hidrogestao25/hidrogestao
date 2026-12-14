@@ -110,10 +110,11 @@ def configure(connection, **kwargs):
             lambda payment_id:bm_cycle_sql.link_payment(connection,payment_id))
         connection.connection.create_function('hidro_bm_cycle_stage',1,
             lambda bm_id:bm_cycles.sql_stage(connection,bm_id))
+        from .bm_rejections import current_rejection
+        connection.connection.create_function('hidro_bm_rejection_pending', 1,
+            lambda bm_id:int(current_rejection(connection.connection,bm_id) is not None))
         connection.connection.create_function('hidro_bm_cycle_authorized',1,
-            lambda bm_id:int(bm_cycles.sql_stage(connection,bm_id) in ('sem_ciclo','inicial','autorizado','liquidado')
-                if requires_director_approval() else
-                not bm_id or not bm_cycles.enabled(connection) or not bm_cycles.payment_error_sql(connection.connection,bm_id)))
+            lambda bm_id:bm_cycles.sql_payment_authorized(connection,bm_id))
         for amount_kind in ('balance','authorized','unbilled'):
             connection.connection.create_function('hidro_bm_cycle_'+amount_kind+('_cents' if amount_kind=='authorized' else ''),1,
                 lambda bm_id,kind=amount_kind:bm_cycles.sql_amount(connection,bm_id,kind))

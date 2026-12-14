@@ -33,7 +33,7 @@ class HomeFinanceiroTests(BaseUserTestCase):
         for marker in ('Pesquisar e filtrar','plotly-graph-div','financeModal','financeiro.js','fin-kpi'):
             self.assertNotContains(response,marker)
         self.assertNotIn('financial_stats',response.context)
-        self.assertEqual(len(response.context['financial_home_cards']),6)
+        self.assertEqual(len(response.context['financial_home_cards']),7)
 
     def test_sem_registros_contagens_zero(self):
         counts=self.counts()

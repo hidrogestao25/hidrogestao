@@ -10,6 +10,9 @@
     {% else %}
       <span class="text-muted">Não informado.</span>
     {% endif %}
+    {% if bm.ciclo_contexto.has_reprogramming %}
+      <div class="mt-2" data-bm-reprogramming-reason><strong>Motivo da reprogramação:</strong><br>{{ bm.ciclo_contexto.reprogramming_reason|default:'Motivo não informado.'|linebreaksbr }}</div>
+    {% endif %}
     {% if permitir_edicao and request.user.grupo == 'financeiro' %}
       <div class="d-flex flex-wrap gap-1 mt-2">
         <button type="button" class="btn btn-sm btn-outline-primary" data-bm-recebimento-action="salvar"
