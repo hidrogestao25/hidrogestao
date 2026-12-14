@@ -50,6 +50,7 @@ class PrevisaoBMsTests(BaseUserTestCase):
             self.assertContains(response,reverse('detalhe_bm_financeiro',args=[bm.pk]))
 
     def approved(self,day=date(2026,9,10),**extra):
+        extra.setdefault('data_pagamento',day)
         return self.bm(operational='aprovado',director='aprovado',
             data_aprovacao_gerente=timezone.make_aware(datetime.combine(day,datetime.min.time()).replace(hour=12)),**extra)
 
@@ -139,7 +140,7 @@ class PrevisaoBMsTests(BaseUserTestCase):
         row=[c.value for c in sheet[2]]
         self.assertEqual(row[:6],[self.supplier.nome,self.events[0].descricao,'Observação específica do BM',None,self.projects[0].cod_projeto,self.leader.get_full_name()])
         self.assertEqual(row[6:8],[60000,100])
-        self.assertEqual(row[8].date(),date(2026,11,15))
+        self.assertEqual(row[8].date(),date(2026,9,10))
         self.assertIn('Gerência: Aprovado',row[9]);self.assertIn('Aprovado',row[10])
         self.assertEqual(row[11:13],['Sim','12/09/2026\n05/10/2026'])
         self.assertEqual(sheet.cell(2,7).data_type,'n');self.assertEqual(sheet.cell(2,9).number_format,'dd/mm/yyyy')

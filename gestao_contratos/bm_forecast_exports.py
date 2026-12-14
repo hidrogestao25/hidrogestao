@@ -107,7 +107,8 @@ def export_bms(user,bms,approval_map,*,first,last,mode,notice=''):
     table(book,'Critérios',['Critério','Valor'],[
         ['Data inicial',first or 'Sem limite inicial'],['Data limite',last],
         ['Período automático',notice or 'Sem Data Inicial, usa a data de pagamento anterior à Data Limite + 1 dia.'],
-        ['Filtro de BMs','Período de medição' if mode=='medicao' else 'Data de aprovação operacional'],
+        ['Filtro de BMs','Período de medição' if mode=='medicao' else 'Data de pagamento do BM (programação vigente)'],
+        ['Data considerada no filtro de pagamento','Data de pagamento cadastrada no BM; se houver reprogramação ou revisão, usa a data do ciclo vigente. Aprovações não definem o período.'],
         ['Valor previsto','Valor da origem Evento/OS; pode se repetir em vários BMs. Não somar essas repetições.'],
         ['Observação','Observação cadastrada no BM. Descrição do serviço é a descrição do Evento/OS.'],
         ['Medição e recebimento','Sobre medição e Sobre medição e recebimento, com seus respectivos textos.'],

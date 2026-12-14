@@ -5516,7 +5516,7 @@ class PrevisaoPagamentosTests(BaseUserTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertCountEqual(
             [bm.id for bm in response.context["bms"]],
-            [bm_visivel.id],
+            [bm_visivel.id, BM.objects.get(os=self.os_visivel, numero_bm=999).pk],
         )
         self.assertContains(response, str(bm_visivel.numero_bm))
         self.assertNotContains(response, "Fornecedor Fora Escopo")
@@ -5558,7 +5558,9 @@ class PrevisaoPagamentosTests(BaseUserTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertCountEqual(
             [bm.id for bm in response.context["bms"]],
-            [bm_visivel.id, bm_outro.id],
+            [bm_visivel.id, bm_outro.id,
+             BM.objects.get(os=self.os_visivel, numero_bm=999).pk,
+             BM.objects.get(os=self.os_fora_escopo, numero_bm=999).pk],
         )
         self.assertContains(response, str(bm_visivel.numero_bm))
         self.assertTrue(bm_outro.contrato.empresa_terceira.nome in response.content.decode())
@@ -5977,7 +5979,7 @@ class PrevisaoPagamentosTests(BaseUserTestCase):
         self.assertContains(response, "PRJ-OUT")
         self.assertCountEqual(
             [bm.numero_bm for bm in response.context["bms"]],
-            [23, 83],
+            [23, 83, 999, 999],
         )
 
     def test_exportar_previsao_pagamentos_diretoria_cobrindo_ausencia_inclui_os_dois_escopos(self):

@@ -456,6 +456,19 @@ def sql_payment_authorized(conn, bm_id):
     return int(not bm_id or not enabled(conn) or not payment_error_sql(conn.connection, bm_id))
 
 
+def scheduled_date_expression(prefix=''):
+    """Data vigente: sucessor financeiro atual ou data original cadastrada no BM."""
+    from . import models as m
+    from django.db.models import DateField, F, OuterRef, Subquery
+    from django.db.models.functions import Coalesce
+    original = F(prefix + 'data_pagamento')
+    if not enabled():
+        return original
+    current = m.CicloPagamentoBM.objects.filter(bm_id=OuterRef(prefix + 'pk'),
+        sucessor__isnull=True).exclude(tipo='inicial').values('data_prevista')[:1]
+    return Coalesce(Subquery(current, output_field=DateField()), original, output_field=DateField())
+
+
 def period_query(first, last, prefix=''):
     from . import models as m
     from django.db.models import Q, Exists, OuterRef, Func, F, BigIntegerField

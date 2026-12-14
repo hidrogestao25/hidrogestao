@@ -11144,23 +11144,20 @@ def forecast_bms(user,data_inicial,data_limite,filtro_bm='pagamento',coordenador
         qs=qs.filter(data_final_medicao__date__lte=data_limite)
         if data_inicial:qs=qs.filter(data_inicial_medicao__date__gte=data_inicial)
     else:
-        leader=Q(data_aprovacao_coordenador__date__lte=data_limite)
-        manager=Q(data_aprovacao_gerente__date__lte=data_limite)
-        if data_inicial:
-            leader &= Q(data_aprovacao_coordenador__date__gte=data_inicial)
-            manager &= Q(data_aprovacao_gerente__date__gte=data_inicial)
-        qs=qs.filter(((leader|manager)&bm_operational_approval_query()) | bm_cycles.period_query(data_inicial,data_limite))
+        qs=qs.annotate(_forecast_payment_date=bm_cycles.scheduled_date_expression()).filter(
+            _forecast_payment_date__range=(data_inicial,data_limite))
     if approved_only:
         from .financial_queries import cycle_stage_query
         qs=qs.filter(bm_operational_approval_query()).exclude(cycle_stage_query(['gerencia','sem_gerente','reprovado','revisao','conferencia']))
     qs=filter_payment_bms_for_user(user,qs)
     if coordenador:qs=qs.filter(bm_financial_coordinator_query(coordenador)).distinct()
     qs=bm_cycles.apply_filter(qs,cycle_filter,cycle_manager)
+    ordering=('-data_pagamento','-pk') if filtro_bm=='medicao' else ('-_forecast_payment_date','-pk')
     return qs.select_related('contrato__cod_projeto__lider_contrato','contrato__empresa_terceira','contrato__lider_contrato',
         'evento__contrato_terceiro__cod_projeto__lider_contrato','evento__contrato_terceiro__empresa_terceira',
         'evento__contrato_terceiro__lider_contrato','os__contrato__empresa_terceira','os__contrato__cod_projeto__lider_contrato',
         'os__contrato__lider_contrato','os__cod_projeto__lider_contrato','os__lider_contrato',
-        'medicao_recebimento__criado_por','medicao_recebimento__atualizado_por').order_by('-data_pagamento','-pk')
+        'medicao_recebimento__criado_por','medicao_recebimento__atualizado_por').order_by(*ordering)
 
 
 def prepare_forecast_bms(user,queryset):
