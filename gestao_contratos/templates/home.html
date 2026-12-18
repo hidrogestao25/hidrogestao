@@ -62,6 +62,8 @@
                                 <div>
                                     {% if contrato.contrato_id %}
                                         <strong>Contrato #{{ contrato.contrato_id }} - {{ contrato.contrato.cod_projeto }}</strong>
+                                    {% elif contrato.guarda_chuva %}
+                                        <strong>Solicitação de contrato guarda-chuva</strong>
                                     {% else %}
                                         <strong>Sem contrato vinculado</strong>
                                     {% endif %}
@@ -80,6 +82,8 @@
                                         <strong>Contrato #{{ os.cod_projeto_id }} - {{ os.cod_projeto.cod_projeto }}</strong>
                                     {% elif os.contrato.cod_projeto_id %}
                                         <strong>Contrato #{{ os.contrato.cod_projeto_id }} - {{ os.contrato.cod_projeto.cod_projeto }}</strong>
+                                    {% elif os.contrato.guarda_chuva %}
+                                        <strong>Solicitação de OS de contrato guarda-chuva</strong>
                                     {% else %}
                                         <strong>Sem contrato vinculado</strong>
                                     {% endif %}
@@ -95,6 +99,8 @@
                                 <div>
                                     {% if aditivo.contrato.cod_projeto_id %}
                                         <strong>Contrato #{{ aditivo.contrato.cod_projeto_id }} - {{ aditivo.contrato.cod_projeto.cod_projeto }}</strong>
+                                    {% elif aditivo.contrato.guarda_chuva %}
+                                        <strong>Solicitação de aditivo de contrato guarda-chuva</strong>
                                     {% else %}
                                         <strong>Sem contrato vinculado</strong>
                                     {% endif %}
@@ -820,6 +826,8 @@
                                       <div>
                                           {% if contrato.contrato_id %}
                                               <strong>Contrato #{{ contrato.contrato_id }} - {{ contrato.contrato.cod_projeto }}</strong>
+                                          {% elif contrato.guarda_chuva %}
+                                              <strong>Solicitação de contrato guarda-chuva</strong>
                                           {% else %}
                                               <strong>Sem contrato vinculado</strong>
                                           {% endif %}
@@ -838,6 +846,8 @@
                                               <strong>Contrato #{{ os.cod_projeto_id }} - {{ os.cod_projeto.cod_projeto }}</strong>
                                           {% elif os.contrato.cod_projeto_id %}
                                               <strong>Contrato #{{ os.contrato.cod_projeto_id }} - {{ os.contrato.cod_projeto.cod_projeto }}</strong>
+                                          {% elif os.contrato.guarda_chuva %}
+                                              <strong>Solicitação de OS de contrato guarda-chuva</strong>
                                           {% else %}
                                               <strong>Sem contrato vinculado</strong>
                                           {% endif %}
@@ -1130,6 +1140,8 @@
                                       <div>
                                           {% if contrato.contrato_id %}
                                               <strong>Contrato #{{ contrato.contrato_id }} - {{ contrato.contrato.cod_projeto }}</strong>
+                                          {% elif contrato.guarda_chuva %}
+                                              <strong>Solicitação de contrato guarda-chuva</strong>
                                           {% else %}
                                               <strong>Sem contrato vinculado</strong>
                                           {% endif %}
@@ -1148,6 +1160,8 @@
                                               <strong>Contrato #{{ os.cod_projeto_id }} - {{ os.cod_projeto.cod_projeto }}</strong>
                                           {% elif os.contrato.cod_projeto_id %}
                                               <strong>Contrato #{{ os.contrato.cod_projeto_id }} - {{ os.contrato.cod_projeto.cod_projeto }}</strong>
+                                          {% elif os.contrato.guarda_chuva %}
+                                              <strong>Solicitação de OS de contrato guarda-chuva</strong>
                                           {% else %}
                                               <strong>Sem contrato vinculado</strong>
                                           {% endif %}
@@ -1386,6 +1400,8 @@
                                   <div>
                                       {% if contrato.contrato_id %}
                                           <strong>Contrato #{{ contrato.contrato_id }} - {{ contrato.contrato.cod_projeto }}</strong>
+                                      {% elif contrato.guarda_chuva %}
+                                          <strong>Solicitação de contrato guarda-chuva</strong>
                                       {% else %}
                                           <strong>Sem contrato vinculado</strong>
                                       {% endif %}
@@ -1404,6 +1420,8 @@
                                           <strong>Contrato #{{ os.cod_projeto_id }} - {{ os.cod_projeto.cod_projeto }}</strong>
                                       {% elif os.contrato.cod_projeto_id %}
                                           <strong>Contrato #{{ os.contrato.cod_projeto_id }} - {{ os.contrato.cod_projeto.cod_projeto }}</strong>
+                                      {% elif os.contrato.guarda_chuva %}
+                                          <strong>Solicitação de OS de contrato guarda-chuva</strong>
                                       {% else %}
                                           <strong>Sem contrato vinculado</strong>
                                       {% endif %}
@@ -1644,6 +1662,8 @@
                                       <div>
                                           {% if contrato.contrato_id %}
                                               <strong>Contrato #{{ contrato.contrato_id }} - {{ contrato.contrato.cod_projeto }}</strong>
+                                          {% elif contrato.guarda_chuva %}
+                                              <strong>Solicitação de contrato guarda-chuva</strong>
                                           {% else %}
                                               <strong>Sem contrato vinculado</strong>
                                           {% endif %}
@@ -1662,6 +1682,8 @@
                                               <strong>Contrato #{{ os.cod_projeto_id }} - {{ os.cod_projeto.cod_projeto }}</strong>
                                           {% elif os.contrato.cod_projeto_id %}
                                               <strong>Contrato #{{ os.contrato.cod_projeto_id }} - {{ os.contrato.cod_projeto.cod_projeto }}</strong>
+                                          {% elif os.contrato.guarda_chuva %}
+                                              <strong>Solicitação de OS de contrato guarda-chuva</strong>
                                           {% else %}
                                               <strong>Sem contrato vinculado</strong>
                                           {% endif %}
@@ -1676,6 +1698,8 @@
                                       <div>
                                           {% if aditivo.contrato.cod_projeto_id %}
                                               <strong>Contrato #{{ aditivo.contrato.cod_projeto_id }} - {{ aditivo.contrato.cod_projeto.cod_projeto }}</strong>
+                                          {% elif aditivo.contrato.guarda_chuva %}
+                                              <strong>Solicitação de aditivo de contrato guarda-chuva</strong>
                                           {% else %}
                                               <strong>Sem contrato vinculado</strong>
                                           {% endif %}
@@ -1877,6 +1901,8 @@
                                       <div>
                                           {% if contrato.contrato_id %}
                                               <strong>Contrato #{{ contrato.contrato_id }} - {{ contrato.contrato.cod_projeto }}</strong>
+                                          {% elif contrato.guarda_chuva %}
+                                              <strong>Solicitação de contrato guarda-chuva</strong>
                                           {% else %}
                                               <strong>Sem contrato vinculado</strong>
                                           {% endif %}
@@ -1895,6 +1921,8 @@
                                               <strong>Contrato #{{ os.cod_projeto_id }} - {{ os.cod_projeto.cod_projeto }}</strong>
                                           {% elif os.contrato.cod_projeto_id %}
                                               <strong>Contrato #{{ os.contrato.cod_projeto_id }} - {{ os.contrato.cod_projeto.cod_projeto }}</strong>
+                                          {% elif os.contrato.guarda_chuva %}
+                                              <strong>Solicitação de OS de contrato guarda-chuva</strong>
                                           {% else %}
                                               <strong>Sem contrato vinculado</strong>
                                           {% endif %}
@@ -1909,6 +1937,8 @@
                                       <div>
                                           {% if aditivo.contrato.cod_projeto_id %}
                                               <strong>Contrato #{{ aditivo.contrato.cod_projeto_id }} - {{ aditivo.contrato.cod_projeto.cod_projeto }}</strong>
+                                          {% elif aditivo.contrato.guarda_chuva %}
+                                              <strong>Solicitação de aditivo de contrato guarda-chuva</strong>
                                           {% else %}
                                               <strong>Sem contrato vinculado</strong>
                                           {% endif %}

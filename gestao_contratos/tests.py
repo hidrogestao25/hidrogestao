@@ -4445,6 +4445,32 @@ class SuprimentoHomeDashboardTests(BaseUserTestCase):
         self.assertContains(response, reverse("detalhes_solicitacao", args=[solicitacao_prospeccao.id]))
         self.assertContains(response, reverse("detalhes_solicitacao_contrato", args=[solicitacao_contrato.id]))
 
+    def test_home_suprimento_identifica_aditivo_de_contrato_guarda_chuva(self):
+        contrato = ContratoTerceiros.objects.create(
+            empresa_terceira=self.contrato_terceiro.empresa_terceira,
+            lider_contrato=self.lider,
+            guarda_chuva=True,
+            objeto="Contrato guarda-chuva",
+            status="ativo",
+        )
+        aditivo = AditivoContratoTerceiro.objects.create(
+            contrato=contrato,
+            solicitado_por=self.lider,
+            motivo="Aguardando documento assinado",
+            status_gerente="aprovado",
+            status_diretoria="aprovado",
+            status_lider="aprovado",
+        )
+
+        self.client.force_login(self.suprimento)
+        response = self.client.get(reverse("home"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(aditivo, response.context["aditivos_pendentes"])
+        self.assertContains(response, "Solicitação de aditivo de contrato guarda-chuva")
+        self.assertContains(response, reverse("detalhes_aditivo_contrato", args=[aditivo.id]))
+        self.assertNotContains(response, "Sem contrato vinculado")
+
     def test_home_suprimento_exibe_apenas_identificacao_do_contrato_nas_solicitacoes_pendentes(self):
         SolicitacaoProspeccao.objects.create(
             contrato=self.contrato_base,
@@ -4798,6 +4824,29 @@ class LiderHomeDashboardTests(BaseUserTestCase):
         )
         self.evento = self.create_event(contrato=self.contrato_terceiro)
 
+    def test_home_lider_identifica_solicitacao_de_os_de_contrato_guarda_chuva(self):
+        contrato = ContratoTerceiros.objects.create(
+            empresa_terceira=self.contrato_terceiro.empresa_terceira,
+            lider_contrato=self.lider,
+            guarda_chuva=True,
+            objeto="Contrato guarda-chuva",
+            status="ativo",
+        )
+        solicitacao = self.create_os_request(
+            contrato=contrato,
+            lider_contrato=self.lider,
+            status="solicitacao_os",
+        )
+
+        self.client.force_login(self.lider)
+        response = self.client.get(reverse("home"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(solicitacao, response.context["solicitacoes_os"])
+        self.assertContains(response, "Solicitação de OS de contrato guarda-chuva")
+        self.assertContains(response, reverse("detalhe_ordem_servico", args=[solicitacao.id]))
+        self.assertNotContains(response, "Sem contrato vinculado")
+
     def test_home_lider_exibe_card_de_bms_pendentes(self):
         bm_pendente = BM.objects.create(
             contrato=self.contrato_terceiro,
@@ -5128,6 +5177,24 @@ class GerenteContratoHomeDashboardTests(BaseUserTestCase):
         self.assertIn(solicitacao, response.context["solicitacoes_contrato"])
         self.assertContains(response, "Sem contrato vinculado")
         self.assertNotContains(response, "Dentro do SLA")
+
+    def test_home_gerente_contrato_identifica_solicitacao_de_contrato_guarda_chuva(self):
+        solicitacao = SolicitacaoContrato.objects.create(
+            lider_contrato=self.lider,
+            fornecedor_escolhido=self.contrato_terceiro.empresa_terceira,
+            descricao="Solicitação de contratação guarda-chuva",
+            guarda_chuva=True,
+            status="Solicitação de contratação",
+        )
+
+        self.client.force_login(self.gerente_contrato)
+        response = self.client.get(reverse("home"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(solicitacao, response.context["solicitacoes_contrato"])
+        self.assertContains(response, "Solicitação de contrato guarda-chuva")
+        self.assertContains(response, reverse("detalhes_solicitacao_contrato", args=[solicitacao.id]))
+        self.assertNotContains(response, "Sem contrato vinculado")
 
     def test_home_gerente_contrato_prioriza_pendencia_com_sla_vencido(self):
         solicitacao_vencida = SolicitacaoContrato.objects.create(
