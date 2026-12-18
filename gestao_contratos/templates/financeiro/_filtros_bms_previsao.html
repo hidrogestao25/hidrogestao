@@ -1,5 +1,5 @@
 <form method="get" class="mb-3" aria-label="Pesquisar BMs">
-  <p class="fw-semibold mb-2">Pesquisar BMs</p>
+  <p class="small text-muted mb-2">A tabela inclui BMs com pelo menos uma aprovação registrada.</p>
   {{ bm_filter_form.non_field_errors }}
   <div class="row g-3 align-items-end">
     <div class="col-md-5">
@@ -8,7 +8,7 @@
       {{ bm_filter_form.fornecedor_bm.errors }}
     </div>
     <div class="col-md-5">
-      <label class="form-label" for="{{ bm_filter_form.situacao_pagamento_bm.id_for_label }}">Aprovação do pagamento</label>
+      <label class="form-label" for="{{ bm_filter_form.situacao_pagamento_bm.id_for_label }}">{{ bm_filter_form.situacao_pagamento_bm.label }}</label>
       {{ bm_filter_form.situacao_pagamento_bm }}
       {{ bm_filter_form.situacao_pagamento_bm.errors }}
     </div>

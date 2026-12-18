@@ -11,9 +11,10 @@
     if (!panel.hidden) { panel.focus(); return; }
     if (!form.reportValidity()) return;
     const amount = form.querySelector('[name="valor"],[name="valor_pago"]')?.value || '';
+    const amountLabel = form.hasAttribute('data-ledger-payment-form') ? 'Valor do movimento' : 'Valor pago bruto';
     const day = form.querySelector('[name="data_pagamento"]')?.value || '';
     const bm = form.querySelector('[name="bm"] option:checked')?.textContent || '';
-    panel.querySelector('[data-nf-confirm-summary]').textContent = `Valor informado: R$ ${amount} · Data: ${day} · ${bm}`;
+    panel.querySelector('[data-nf-confirm-summary]').textContent = `${amountLabel}: R$ ${amount} · Data: ${day} · ${bm}`;
     const enabled = [...form.querySelectorAll('input,select,textarea')].filter(field => !field.disabled);
     enabled.forEach(field => { field.disabled = true; });
     const restore = () => { enabled.forEach(field => { field.disabled = false; }); panel.hidden = true; };

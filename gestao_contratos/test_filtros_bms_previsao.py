@@ -53,6 +53,31 @@ class FiltrosBMsPrevisaoTests(BaseUserTestCase):
             self.assertIn('fornecedor_bm=',response.context['bm_export_query'])
             self.assertIn('situacao_pagamento_bm=aprovado',response.context['bm_export_query'])
 
+    def test_tabela_exige_uma_aprovacao_e_filtra_a_decisao_da_diretoria(self):
+        self.bm(index=1, operational='pendente', value='100')
+        self.bm(operational='reprovado', director='reprovado', value='200')
+        leader = self.bm(operational='pendente', status_coordenador='aprovado', value='10')
+        director = self.bm(os=True, operational='pendente', director='aprovado', value='20')
+        rejected = self.bm(director='reprovado', value='30')
+
+        self.assertEqual(self.ids(), {leader.pk, director.pk, rejected.pk})
+        self.assertEqual(self.ids(situacao_pagamento_bm='pendente'), {leader.pk})
+        self.assertEqual(self.ids(situacao_pagamento_bm='aprovado'), {director.pk})
+        self.assertEqual(self.ids(situacao_pagamento_bm='reprovado'), {rejected.pk})
+        response = self.forecast()
+        self.assertEqual(response.context['total_bm_pago'], 60)
+        self.assertEqual(list(response.context['bm_filter_form'].fields['fornecedor_bm'].queryset), [self.supplier])
+        self.assertContains(response, 'Aprovação do pagamento pela Diretoria')
+        exported = self.client.get(reverse('exportar_bms_previsao_excel'), self.params)
+        self.assertEqual(exported.status_code, 200)
+        with BytesIO(exported.content) as buffer:
+            book = load_workbook(buffer, read_only=True, data_only=True)
+            try:
+                rows = book['Boletins de Medição'].iter_rows(min_row=2, values_only=True)
+                self.assertEqual(sorted(row[7] for row in rows), [10, 20, 30])
+            finally:
+                book.close()
+
     def test_fornecedor_compartilhado_segue_contrato_financeiro_e_nao_documental(self):
         shared=self.bm(index=1,evento=self.events[0],director='aprovado')
         self.assertEqual(self.ids(fornecedor_bm=self.supplier.pk),{shared.pk})
@@ -100,7 +125,7 @@ class FiltrosBMsPrevisaoTests(BaseUserTestCase):
         self.assertEqual(sorted(row[7] for row in rows),[10,40])
         criteria=dict(book['Critérios'].iter_rows(min_row=2,values_only=True))
         self.assertEqual(criteria['Fornecedor dos BMs'],self.supplier.nome)
-        self.assertEqual(criteria['Aprovação do pagamento dos BMs'],'Pagamento aprovado')
+        self.assertEqual(criteria['Aprovação do pagamento pela Diretoria'],'Pagamento aprovado')
         book.close()
         response=self.client.get(reverse('download_bms_aprovados'),params)
         self.assertEqual(response.status_code,200)

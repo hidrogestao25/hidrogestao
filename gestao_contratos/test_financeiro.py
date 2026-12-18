@@ -72,7 +72,7 @@ class FinanceiroFase1Tests(BaseUserTestCase):
                 financeiro_autorizou=paid, **({"evento": origin} if isinstance(origin, m.Evento) else {"os": origin}))
 
     def payload(self, bm=None, paid=False, value="70,00"):
-        return {"bm": bm.pk if bm else "", "valor_pago": value, "parcela_paga": 1,
+        return {"bm": bm.pk if bm else "", "valor_pago": value, "valor_pago_liquido": "0,00", "parcela_paga": 1,
             "data_pagamento": timezone.localdate().isoformat(), "observacao": "Sintética",
             "justificativa_correcao": "Correção sintética conferida",
             **({"financeiro_autorizou": "on"} if paid else {})}

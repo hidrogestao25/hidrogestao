@@ -22,6 +22,12 @@ CYCLE_FILTERS = [('', 'Todas as apresentações'), ('novos', 'Primeira apresenta
     ('diretoria', 'Aguardando Diretoria do ciclo'), ('autorizado', 'Autorizados no ciclo atual'),
     ('conferencia', 'Ciclos reprovados ou em conferência')]
 _operation = ContextVar('bm_cycle_operation', default={})
+FISCAL_REVISION_FIELDS = ('contrato_id', 'evento_id', 'os_id', 'bm_id', 'valor_pago', 'parcela_paga', 'arquivo_nf',
+                          'numero_nf', 'serie', 'data_emissao', 'chave_acesso', 'tipo_documento')
+FISCAL_REVISION_CHANGED = ' OR '.join(
+    f"json_extract(a.estado_anterior,'$.{field}') IS NOT json_extract(a.estado_posterior,'$.{field}')"
+    for field in FISCAL_REVISION_FIELDS
+)
 
 
 def enabled(conn=None):
@@ -192,14 +198,16 @@ def financial_state(db, bm_id, today=None):
     material['nf'] = [[nf[key] for key in ('id', 'contrato_id', 'evento_id', 'os_id', 'cancelada_em', 'numero_nf', 'serie', 'data_emissao', 'valor_pago', 'vencimento_original')] for nf in invoices]
     # Uma correção fiscal seguida de desfazer também exige revisão. Atualizações
     # de compatibilidade pelo caixa (data/booleano) não são alterações fiscais.
-    fiscal_fields=('contrato_id','evento_id','os_id','bm_id','valor_pago','parcela_paga','arquivo_nf',
-                   'numero_nf','serie','data_emissao','chave_acesso','tipo_documento')
-    changed=' OR '.join(f"json_extract(a.estado_anterior,'$.{field}') IS NOT json_extract(a.estado_posterior,'$.{field}')" for field in fiscal_fields)
-    material['fiscal_revisions']=db.execute(f'''SELECT a.id FROM gestao_contratos_registroauditoria a
-        JOIN django_content_type t ON t.id=a.content_type_id AND t.app_label='gestao_contratos' AND t.model='nf'
-        JOIN gestao_contratos_nf n ON n.id=a.object_id
-        WHERE n.bm_id=? AND a.estado_anterior IS NOT NULL AND a.estado_posterior IS NOT NULL
-        AND ({changed}) ORDER BY a.id''',(bm_id,)).fetchall()
+    # No SQLite, partir das NFs do BM usa os índices de BM e de histórico
+    # por objeto. A ordem dos joins internos é fixada sem alterar os filtros
+    # fiscais, a ordenação dos IDs ou o ponto de leitura da revisão material.
+    material['fiscal_revisions']=db.execute(f'''SELECT a.id FROM gestao_contratos_nf n
+        CROSS JOIN django_content_type t
+        CROSS JOIN gestao_contratos_registroauditoria a
+        WHERE n.bm_id=? AND t.app_label='gestao_contratos' AND t.model='nf'
+        AND a.content_type_id=t.id AND a.object_id=n.id
+        AND a.estado_anterior IS NOT NULL AND a.estado_posterior IS NOT NULL
+        AND ({FISCAL_REVISION_CHANGED}) ORDER BY a.id''',(bm_id,)).fetchall()
     material['reversals'] = [p['id'] for p in movements if p['tipo'] == 'estorno']
     material['agreements'] = db.execute('''SELECT r.id FROM gestao_contratos_reprogramacaopagamento r JOIN gestao_contratos_nf n ON n.id=r.nf_id WHERE n.bm_id=? ORDER BY r.id''', (bm_id,)).fetchall()
     material['schedules'] = db.execute('''SELECT p.id FROM gestao_contratos_programacaopagamento p JOIN gestao_contratos_nf n ON n.id=p.nf_id WHERE n.bm_id=? ORDER BY p.id''', (bm_id,)).fetchall()
@@ -255,6 +263,19 @@ def approval_decisions(db, cycle):
             break
         current = row(db, 'SELECT * FROM gestao_contratos_ciclopagamentobm WHERE id=?', (current['anterior_id'],))
     return decisions, sources
+
+
+def director_payment_decision(state, original_status):
+    if not state or not state['cycle']:
+        return None, None, original_status
+    preserved = state['preserves_approvals']
+    cycle = state['approval_sources'].get('diretoria') if preserved else state['cycle']
+    if not cycle or cycle['tipo'] == 'inicial':
+        return None, None, original_status
+    decision = state['decisions'].get('diretoria')
+    if not decision or (not preserved and decision['versao_material'] != state['version']):
+        return cycle, None, 'pendente'
+    return cycle, decision, decision['situacao']
 
 
 def decision_version(state):
@@ -339,6 +360,10 @@ def cycle_state(db, bm_id, today=None):
     cycle = head(db, bm_id)
     if cycle is None:
         return dict(stage='sem_ciclo', cycle=None)
+    return _state_with_cycle(db, bm_id, cycle, today)
+
+
+def _state_with_cycle(db, bm_id, cycle, today=None):
     state = financial_state(db, bm_id, today)
     decisions, sources = approval_decisions(db, cycle)
     preserved = preserves_approvals(cycle)
@@ -482,12 +507,17 @@ def period_query(first, last, prefix=''):
 
 def sql_amount(conn, bm_id, kind):
     if bm_id is None:return 0
-    if not enabled(conn) or head(conn.connection,bm_id) is None:
+    active = enabled(conn)
+    db = conn.connection
+    cycle = head(db, bm_id) if active else None
+    if cycle is None:
         if kind == 'authorized':
-            bm=row(conn.connection,'SELECT valor_pago FROM gestao_contratos_bm WHERE id=?',(bm_id,))
+            bm=row(db,'SELECT valor_pago FROM gestao_contratos_bm WHERE id=?',(bm_id,))
             return cents(bm['valor_pago']) if bm else 0
         return 0
-    state=cycle_state(conn.connection,bm_id)
+    # Em autocommit, um SELECT que apenas chama a função pode permitir
+    # que outra conexão grave entre as duas leituras.
+    state = _state_with_cycle(db, bm_id, cycle) if db.in_transaction else cycle_state(db, bm_id)
     if kind == 'authorized':
         return state['measured_cents'] if state['cycle']['tipo']=='inicial' else state['balance_cents']
     return state['unbilled_cents'] if kind=='unbilled' else state['balance_cents']

@@ -470,6 +470,7 @@ class MoneyFieldNormalizationTests(BaseUserTestCase):
             data={
                 "bm": self.bm.id,
                 "valor_pago": "4.567,89",
+                "valor_pago_liquido": "4.567,89",
                 "parcela_paga": 1,
                 "data_pagamento": "2026-04-25",
                 "observacao": "NF fornecedor",
@@ -6150,9 +6151,10 @@ class FinanceiroCoverageTests(BaseUserTestCase):
         self.assertTrue(response.context["is_financeiro"])
         self.assertEqual(response.context["painel_titulo"], "Painel do Financeiro")
         self.assertContains(response, "Painel do Financeiro")
-        self.assertIn(self.evento, response.context["eventos_sem_nf"])
+        authorized = next(group for group in response.context['financial_home_lists'] if group['key'] == 'autorizados')
+        self.assertIn(self.bm_aprovado.pk, [row['id'] for row in authorized['rows']])
 
-    def test_home_financeiro_exibe_card_de_bms_pendentes(self):
+    def test_home_financeiro_oculta_bms_sem_avaliacao_do_card_da_diretoria(self):
         bm_pendente = BM.objects.create(
             contrato=self.contrato_fornecedor,
             evento=self.evento,
@@ -6169,64 +6171,27 @@ class FinanceiroCoverageTests(BaseUserTestCase):
         response = self.client.get(reverse("home"))
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Boletins Pendentes de Aprovação")
-        self.assertIn(bm_pendente, list(response.context["bms_pendentes"]))
-        self.assertEqual(response.context["bms_pendentes"][0].sla_display["tipo_fluxo"], "bm")
+        self.assertNotContains(response, "BMs aguardando avaliação")
+        waiting = next(group for group in response.context['financial_home_lists'] if group['key'] == 'diretoria')
+        self.assertNotIn(bm_pendente.pk, [row['id'] for row in waiting['rows']])
 
-    def test_home_financeiro_ordena_bms_pendentes_por_dias_uteis_decorridos(self):
-        evento_vencido = self.create_event(
-            contrato=self.contrato_fornecedor,
-            empresa_terceira=self.fornecedor,
-            data_prevista=timezone.localdate() - timedelta(days=5),
-            realizado=True,
-        )
-        evento_vencido.data_entrega = timezone.localdate() - timedelta(days=5)
-        evento_vencido.save(update_fields=["data_entrega"])
-
-        evento_dentro = self.create_event(
-            contrato=self.contrato_fornecedor,
-            empresa_terceira=self.fornecedor,
-            data_prevista=timezone.localdate(),
-            realizado=True,
-        )
-        evento_dentro.data_entrega = timezone.localdate()
-        evento_dentro.save(update_fields=["data_entrega"])
-
-        bm_vencido = BM.objects.create(
-            contrato=self.contrato_fornecedor,
-            evento=evento_vencido,
-            numero_bm=101,
-            parcela_paga=1,
-            valor_pago=Decimal("300.00"),
-            data_pagamento=timezone.localdate(),
-            status_coordenador="pendente",
-            status_gerente="pendente",
-            aprovacao_pagamento="pendente",
-        )
-        bm_dentro = BM.objects.create(
-            contrato=self.contrato_fornecedor,
-            evento=evento_dentro,
-            numero_bm=102,
-            parcela_paga=1,
-            valor_pago=Decimal("350.00"),
-            data_pagamento=timezone.localdate(),
-            status_coordenador="pendente",
-            status_gerente="pendente",
-            aprovacao_pagamento="pendente",
-        )
+    def test_home_financeiro_ordena_bms_aguardando_diretoria_por_data_de_pagamento(self):
+        today = timezone.localdate()
+        for day in (today - timedelta(days=7), today + timedelta(days=7)):
+            CalendarioPagamento.objects.get_or_create(data_pagamento=day)
+        later, earlier = [
+            BM.objects.create(contrato=self.contrato_fornecedor, evento=self.evento,
+                              numero_bm=number, parcela_paga=1, valor_pago=Decimal('300.00'),
+                              data_pagamento=day, status_coordenador='aprovado')
+            for number, day in ((101, today + timedelta(days=1)), (102, today))
+        ]
 
         self.client.force_login(self.financeiro)
         response = self.client.get(reverse("home"))
 
         self.assertEqual(response.status_code, 200)
-        bms_pendentes = list(response.context["bms_pendentes"])
-        self.assertIn(bm_vencido, bms_pendentes)
-        self.assertIn(bm_dentro, bms_pendentes)
-        self.assertEqual(bms_pendentes[0].id, bm_vencido.id)
-        self.assertGreater(
-            bms_pendentes[0].sla_display["dias_uteis_decorridos"],
-            bms_pendentes[1].sla_display["dias_uteis_decorridos"],
-        )
+        waiting = next(group for group in response.context['financial_home_lists'] if group['key'] == 'diretoria')
+        self.assertEqual([row['id'] for row in waiting['rows']], [earlier.pk, later.pk])
 
     def test_home_financeiro_exibe_evento_com_pagamento_aprovado_sem_nf_quando_so_lider_aprovou(self):
         evento_lider = self.create_event(
@@ -6253,7 +6218,8 @@ class FinanceiroCoverageTests(BaseUserTestCase):
         response = self.client.get(reverse("home"))
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn(evento_lider, response.context["eventos_sem_nf"])
+        authorized = next(group for group in response.context['financial_home_lists'] if group['key'] == 'autorizados')
+        self.assertIn(evento_lider, [row['origin'] for row in authorized['rows']])
 
     def test_home_financeiro_nao_exibe_evento_que_ja_tem_nf(self):
         NF.objects.create(
@@ -6269,7 +6235,8 @@ class FinanceiroCoverageTests(BaseUserTestCase):
         response = self.client.get(reverse("home"))
 
         self.assertEqual(response.status_code, 200)
-        self.assertNotIn(self.evento, response.context["eventos_sem_nf"])
+        authorized = next(group for group in response.context['financial_home_lists'] if group['key'] == 'autorizados')
+        self.assertNotIn(self.evento, [row['origin'] for row in authorized['rows']])
 
     def test_lista_contratos_financeiro_ve_todos_os_contratos(self):
         self.client.force_login(self.financeiro)
@@ -6378,19 +6345,23 @@ class FinanceiroCoverageTests(BaseUserTestCase):
     def test_financeiro_cadastra_nf_evento_e_notifica_suprimento_e_coordenador(self):
         self.client.force_login(self.financeiro)
 
-        response = self.client.post(
-            reverse("cadastrar_nf", args=[self.evento.id]),
-            {
-                "bm": self.bm_aprovado.pk,
-                "valor_pago": "1.200,00",
-                "parcela_paga": 1,
-                "data_pagamento": "2026-04-20",
-                "observacao": "NF do evento",
-                "financeiro_autorizou": "on",
-                "nf_dentro_prazo": "on",
-            },
-            follow=False,
-        )
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            response = self.client.post(
+                reverse("cadastrar_nf", args=[self.evento.id]),
+                {
+                    "bm": self.bm_aprovado.pk,
+                    "valor_pago": "1.200,00",
+                    "valor_pago_liquido": "1.200,00",
+                    "parcela_paga": 1,
+                    "data_pagamento": "2026-04-20",
+                    "observacao": "NF do evento",
+                    "financeiro_autorizou": "on",
+                    "nf_dentro_prazo": "on",
+                },
+                follow=False,
+            )
+            self.assertEqual(len(mail.outbox), 0)
+        self.assertEqual(len(callbacks), 1)
 
         self.assertEqual(response.status_code, 200)
         self.assertJSONEqual(response.content, {"success": True})
@@ -8102,6 +8073,7 @@ class DeliveryRegistrationTests(BaseUserTestCase):
                 "bm": bm.pk,
                 "parcela_paga": 1,
                 "valor_pago": "900,00",
+                "valor_pago_liquido": "900,00",
                 "data_pagamento": "2026-04-23",
                 "observacao": "NF da OS",
                 "financeiro_autorizou": "on",

@@ -101,7 +101,7 @@ class FinanceiroFase4Tests(BaseUserTestCase):
         nf=self.nf(self.bm(operational='aprovado',director='aprovado'))
         response=self.client.get(reverse('editar_nf',args=[nf.pk]))
         self.assertContains(response,'data-nf-initial-paid="false"')
-        self.assertContains(response,'Valor original: R$ 50,00')
+        self.assertContains(response,'Valor pago bruto registrado: R$ 50,00')
         self.assertContains(response,'Confirmar que o pagamento foi realizado?')
         self.assertContains(self.client.get(self.url()),'js/nf_confirmacao.js')
 

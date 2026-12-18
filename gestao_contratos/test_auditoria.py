@@ -224,7 +224,7 @@ class AuditRegressionTests(BaseUserTestCase):
         self.client.force_login(self.finance)
         url = reverse("cadastrar_nf", args=[self.event.pk])
         for amount in ("100,10", "200,20"):
-            response = self.client.post(url, {"bm": bm.pk, "valor_pago": amount, "parcela_paga": 1,
+            response = self.client.post(url, {"bm": bm.pk, "valor_pago": amount, "valor_pago_liquido": amount, "parcela_paga": 1,
                 "data_pagamento": "2026-10-23", "financeiro_autorizou": "on"})
             self.assertTrue(response.json()["success"], response.content)
         self.event.refresh_from_db()
@@ -243,7 +243,8 @@ class AuditRegressionTests(BaseUserTestCase):
         bm = self.bm()
         self.client.force_login(self.finance)
         self.client.post(reverse("cadastrar_nf", args=[self.event.pk]), {
-            "bm": bm.pk, "valor_pago": "100,00", "parcela_paga": 1, "data_pagamento": "2026-10-23", "financeiro_autorizou": "on",
+            "bm": bm.pk, "valor_pago": "100,00", "valor_pago_liquido": "100,00", "parcela_paga": 1,
+            "data_pagamento": "2026-10-23", "financeiro_autorizou": "on",
         })
         nf = NF.objects.get()
         self.client.force_login(self.supply)

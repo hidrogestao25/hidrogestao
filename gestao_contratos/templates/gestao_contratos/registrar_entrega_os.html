@@ -280,7 +280,8 @@
             <th>ID NF</th>
             <th>BM</th>
             <th>Parcela</th>
-            <th>Valor da NF</th>
+            <th>Valor pago bruto</th>
+            <th>Valor pago líquido</th>
             <th>Data Pagamento</th>
             <th>Observacao</th>
             <th>Arquivo</th>
@@ -296,6 +297,7 @@
             <td>{{ nf.bm.numero_bm|default:"-" }}</td>
             <td>{{ nf.parcela_paga }}</td>
             <td>R$ {{ nf.valor_pago|floatformat:2 }}</td>
+            <td>{% include 'nf/_valor_liquido.html' %}</td>
             <td>{{ nf.data_pagamento|date:"d/m/Y" }}</td>
             <td>{{ nf.observacao|default:"-" }}</td>
             <td>

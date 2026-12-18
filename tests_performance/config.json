@@ -1,0 +1,24 @@
+{
+  "progressiva": [
+    {"id":"L01","usuarios":1,"rampa_s":10,"estavel_s":180},
+    {"id":"L02","usuarios":5,"rampa_s":30,"estavel_s":300},
+    {"id":"L03","usuarios":10,"rampa_s":30,"estavel_s":300},
+    {"id":"L04","usuarios":20,"rampa_s":60,"estavel_s":300},
+    {"id":"L05","usuarios":30,"rampa_s":60,"estavel_s":600},
+    {"id":"L06","usuarios":50,"rampa_s":120,"estavel_s":600},
+    {"id":"L07","usuarios":75,"rampa_s":120,"estavel_s":600},
+    {"id":"L08","usuarios":100,"rampa_s":180,"estavel_s":600},
+    {"id":"L09","usuarios":150,"rampa_s":180,"estavel_s":600},
+    {"id":"L10","usuarios":200,"rampa_s":240,"estavel_s":600}
+  ],
+  "composicoes_escrita": {"C01":0,"C02":0.05,"C03":0.20,"C04":0.40,"C05":0.50,"C06":0.80},
+  "soak": [
+    {"usuarios":10,"estavel_s":1800},
+    {"usuarios":20,"estavel_s":3600},
+    {"usuarios":30,"estavel_s":7200},
+    {"usuarios":"representativo","estavel_s":14400}
+  ],
+  "metas_provisorias_ms": {"lista":1000,"dashboard":3000,"previsao":5000,"cadastro":2000,"financeiro":3000,"arquivo":10000},
+  "limites_laboratorio": {"cpu_host_pct":95,"cpu_janela_s":25,"min_ram_pct":10,"min_disco_gib":2,"max_sidecars_mib":512,
+     "taxa_tecnica_pct":5,"erro_janela_s":30,"latencia_socket_s":90}
+}

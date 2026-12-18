@@ -213,7 +213,8 @@ class HomologacaoTests(BaseUserTestCase):
 
     def post_nf(self, event, bm, amount, nf=None, paid=True):
         url = reverse("editar_nf", args=[nf.pk]) if nf else reverse("cadastrar_nf", args=[event.pk])
-        payload = {"justificativa_correcao":"Correção sintética conferida", "bm": bm.pk, "valor_pago": amount, "parcela_paga": 1, "data_pagamento": timezone.localdate().isoformat()}
+        payload = {"justificativa_correcao":"Correção sintética conferida", "bm": bm.pk, "valor_pago": amount,
+            "valor_pago_liquido": amount, "parcela_paga": 1, "data_pagamento": timezone.localdate().isoformat()}
         if paid:
             payload["financeiro_autorizou"] = "on"
         response = self.client.post(url, payload)
@@ -488,6 +489,7 @@ class HomologacaoTests(BaseUserTestCase):
                 bm.status_gerente = bm.aprovacao_pagamento = "aprovado"
                 bm.save()
                 data["bm"] = bm.pk
+                data["valor_pago_liquido"] = "93,50"
             count = model.objects.count()
             first_response = self.client.post(url, data)
             self.assertEqual(first_response.status_code, 200)
@@ -506,7 +508,7 @@ class HomologacaoTests(BaseUserTestCase):
         for _ in range(2):
             page = self.client.get(url)
             response = self.client.post(url, {"submission_token": page.context["submission_token"],
-                "bm": self.bms[0].pk, "valor_pago": "100,00", "parcela_paga": 1,
+                "bm": self.bms[0].pk, "valor_pago": "100,00", "valor_pago_liquido": "100,00", "parcela_paga": 1,
                 "data_pagamento": "2026-11-01", "financeiro_autorizou": "on"})
             self.assertTrue(response.json()["success"], response.content)
         self.assertEqual(m.NF.objects.count(), 2)

@@ -1,12 +1,26 @@
 {{ form.non_field_errors }}
-{% if nf %}<div class="alert alert-light border small" data-nf-context>NF {{ nf.numero_nf|default:'sem número' }} · #{{ nf.pk }} · {{ nf.contrato.empresa_terceira.nome }} · Contrato {{ nf.contrato.num_contrato }} · BM {{ nf.bm.numero_bm }} · Valor original: R$ {{ nf.valor_pago|floatformat:2 }}. Confira valor, autorização, data e comprovante antes de registrar pagamento.</div>{% endif %}
+{% if nf %}<div class="alert alert-light border small" data-nf-context>NF {{ nf.numero_nf|default:'sem número' }} · #{{ nf.pk }} · {{ nf.contrato.empresa_terceira.nome }} · Contrato {{ nf.contrato.num_contrato }} · BM {{ nf.bm.numero_bm }} · Valor pago bruto registrado: R$ {{ nf.valor_pago|floatformat:'2g' }}. Confira valor, autorização, data e comprovante antes de registrar pagamento.</div>{% endif %}
 {% if form.read_only %}
   <div class="alert alert-info" role="status">{{ form.payment_notice }}</div>
 {% endif %}
 <fieldset>
   <legend class="h6">Documento fiscal</legend>
+  <div class="row g-3 mb-3">
+    <div class="col-md-6">
+      {{ form.valor_pago.label_tag }} {{ form.valor_pago }} {{ form.valor_pago.errors }}
+      <div id="{{ form.valor_pago.auto_id }}_helptext" class="form-text">{{ form.valor_pago.help_text }}</div>
+    </div>
+    <div class="col-md-6">
+      {{ form.valor_pago_liquido.label_tag }} {{ form.valor_pago_liquido }} {{ form.valor_pago_liquido.errors }}
+      {% if nf and nf.valor_pago_liquido is None %}<div class="small text-muted">Valor registrado: Não informado</div>{% endif %}
+      <div id="{{ form.valor_pago_liquido.auto_id }}_helptext" class="form-text">{{ form.valor_pago_liquido.help_text }}</div>
+    </div>
+  </div>
+  <p class="small" data-nf-difference{% if not nf or nf.valor_pago_liquido is None %} hidden{% endif %}>
+    Diferença entre bruto e líquido: <output for="{{ form.valor_pago.auto_id }} {{ form.valor_pago_liquido.auto_id }}">{% if nf and nf.valor_pago_liquido is not None %}R$ {{ nf.diferenca_bruto_liquido|floatformat:'2g' }}{% endif %}</output>
+  </p>
   {% for field in form %}
-    {% if field.name != 'financeiro_autorizou' and field.name != 'comprovante_pagamento' and field.name != 'justificativa_correcao' %}
+    {% if field.name != 'valor_pago' and field.name != 'valor_pago_liquido' and field.name != 'financeiro_autorizou' and field.name != 'comprovante_pagamento' and field.name != 'justificativa_correcao' %}
       <p>{{ field.label_tag }} {{ field }} {{ field.errors }}</p>
     {% endif %}
   {% endfor %}

@@ -7,7 +7,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from . import models as m
+from . import bm_cycles, models as m
 from . import test_financeiro_fase2 as fixtures
 from .tests import BaseUserTestCase
 from .test_auditoria import pdf
@@ -33,25 +33,29 @@ class HomeFinanceiroTests(BaseUserTestCase):
         for marker in ('Pesquisar e filtrar','plotly-graph-div','financeModal','financeiro.js','fin-kpi'):
             self.assertNotContains(response,marker)
         self.assertNotIn('financial_stats',response.context)
-        self.assertEqual(len(response.context['financial_home_cards']),7)
+        self.assertEqual(len(response.context['financial_home_cards']),6)
+        self.assertNotContains(response, 'BMs aguardando avaliação')
+        self.assertNotContains(response, 'BMs autorizados sem NF')
 
     def test_sem_registros_contagens_zero(self):
+        m.Evento.objects.update(data_prevista_pagamento=None)
         counts=self.counts()
         self.assertTrue(all(value==0 for value in counts.values()))
         self.assertContains(self.client.get(reverse('home')),'Nenhum registro nesta situação')
 
-    def test_autorizados_incluem_bms_com_nf_antecipada_e_nf_paga(self):
+    def test_autorizados_excluem_bms_com_nf_antecipada_e_nf_paga(self):
         self.bm(operational='aprovado',director='aprovado')
         self.nf(self.bm(operational='aprovado',director='aprovado'))
         self.nf(self.bm(operational='aprovado',director='aprovado'),paid=True)
         counts=self.counts()
-        self.assertEqual((counts['autorizados'],counts['sem_nf'],counts['pagamento']),(3,1,1))
+        self.assertEqual((counts['autorizados'],counts['sem_nf'],counts['pagamento']),(1,1,1))
 
     def test_lideranca_ou_gerencia_contam_aprovacao_operacional(self):
         self.bm(operational='aprovado')
         self.bm(status_coordenador='aprovado')
         self.bm()
-        counts=self.counts()
+        with patch('gestao_contratos.views.timezone.localdate', return_value=date(2026,11,9)):
+            counts=self.counts()
         self.assertEqual((counts['diretoria'],counts['operacional']),(2,1))
 
     def test_reprovacoes_nao_sao_aguardando_aprovacao(self):
@@ -100,8 +104,8 @@ class HomeFinanceiroTests(BaseUserTestCase):
         bm=self.bm(operational='aprovado',director='aprovado')
         self.nf(bm,day=date(2024,1,1))
         counts=self.counts()
-        self.assertEqual((counts['autorizados'],counts['sem_nf']),(1,0))
-        # Home é sempre todo o histórico; filtro pertence ao painel.
+        self.assertEqual((counts['autorizados'],counts['sem_nf']),(0,0))
+        # O filtro livre pertence ao painel. A home usa o calendário para os dois cards por período.
         response=self.client.get(reverse('home'),{'data_inicial':'2026-11-01','data_limite':'2026-11-30'})
         self.assertEqual(response.context['financial_home_counts'],counts)
 
@@ -118,13 +122,81 @@ class HomeFinanceiroTests(BaseUserTestCase):
             self.assertEqual(result.status_code,200)
             self.assertEqual(result.context['financial_selection']['page_obj'].paginator.count,card['count'])
 
-    def test_card_um_selecao_lista_bm_autorizado_que_ja_tem_nf(self):
-        bm=self.bm(operational='aprovado',director='aprovado'); self.nf(bm,paid=True)
+    def test_card_autorizado_lista_apenas_bm_sem_nf(self):
+        bm = self.bm(operational='aprovado', director='aprovado')
+        self.nf(self.bm(operational='aprovado', director='aprovado'), paid=True)
         card=next(c for c in self.client.get(reverse('home')).context['financial_home_cards'] if c['key']=='autorizados')
         response=self.client.get(card['url'])
         self.assertEqual([r['id'] for r in response.context['financial_selection']['rows']],[bm.pk])
         detail=self.client.get(response.context['financial_selection']['rows'][0]['detail_url'])
         self.assertEqual(detail.context['return_url'],response.wsgi_request.get_full_path())
+
+    def test_card_diretoria_navega_pelo_calendario_e_preserva_o_periodo_no_painel(self):
+        self.payment_calendar()
+        m.CalendarioPagamento.objects.create(data_pagamento=date(2026,9,30))
+        current = self.bm(operational='aprovado', data_pagamento=date(2026,11,28))
+        previous = self.bm(operational='aprovado', data_pagamento=date(2026,10,30))
+        self.bm(operational='aprovado', data_pagamento=date(2026,11,29))
+        self.bm(data_pagamento=date(2026,11,28))
+        self.bm(operational='aprovado', director='reprovado', data_pagamento=date(2026,11,28))
+        with patch('gestao_contratos.views.timezone.localdate', return_value=date(2026,11,9)):
+            home = self.client.get(reverse('home'))
+            older = self.client.get(home.context['director_previous_url'])
+            self.assertEqual(older.context['director_next_url'], reverse('home') + '#bms-aguardando-diretoria')
+            self.assertFalse(older.context['director_previous_url'])
+            self.assertFalse(home.context['director_next_url'])
+            for response, expected, bounds in ((home, current, (date(2026,10,31), date(2026,11,28))),
+                                               (older, previous, (date(2026,10,1), date(2026,10,30)))):
+                listing = next(item for item in response.context['financial_home_lists'] if item['key'] == 'diretoria')
+                self.assertEqual(listing['period'], bounds)
+                self.assertEqual(listing['count'], 1)
+                self.assertEqual([row['id'] for row in listing['rows']], [expected.pk])
+                panel = self.client.get(listing['url']).context['financial_selection']
+                self.assertEqual([row['id'] for row in panel['rows']], [expected.pk])
+
+    def test_card_eventos_listados_por_data_prevista_e_sem_bm(self):
+        self.payment_calendar()
+        event = self.events[0]
+        event.data_prevista_pagamento = date(2026,11,28)
+        event.save(update_fields=['data_prevista_pagamento'])
+        self.bm(index=1, data_pagamento=date(2026,12,30))
+        outside = self.create_event(contrato=self.contracts[0])
+        outside.data_prevista_pagamento = date(2026,11,29)
+        outside.save(update_fields=['data_prevista_pagamento'])
+        with patch('gestao_contratos.views.timezone.localdate', return_value=date(2026,11,9)):
+            response = self.client.get(reverse('home'))
+            card = next(item for item in response.context['financial_home_lists'] if item['key'] == 'eventos_sem_medicao')
+            self.assertEqual(card['count'], 1)
+            self.assertEqual([row['id'] for row in card['rows']], [event.pk])
+            panel = self.client.get(card['url'])
+            self.assertContains(panel, reverse('detalhes_entrega', args=[event.pk]))
+            self.assertEqual([row['id'] for row in panel.context['financial_selection']['rows']], [event.pk])
+
+    def test_card_diretoria_usa_data_reprogramada_depois_da_renovacao_operacional(self):
+        self.payment_calendar()
+        manager = self.create_user('home_lider_reprogramacao', 'gerente_contrato')
+        self.contracts[0].lider_contrato = manager
+        self.contracts[0].save(update_fields=['lider_contrato'])
+        bm = self.bm(operational='aprovado', director='aprovado', data_pagamento=date(2026,11,28))
+        today = date(2026,11,29)
+        with patch('gestao_contratos.views.timezone.localdate', return_value=today):
+            bm_cycles.process_bm(bm.pk, self.finance, today=today, reprogram_only=True)
+            self.assertEqual(self.counts()['diretoria'], 0)
+            cycle = m.CicloPagamentoBM.objects.get(bm=bm, sucessor__isnull=True)
+            bm_cycles.decide(cycle.pk, manager, 'gerencia', True)
+            home = self.client.get(reverse('home'))
+            card = next(item for item in home.context['financial_home_lists'] if item['key'] == 'diretoria')
+            self.assertEqual([(row['id'], row['date']) for row in card['rows']], [(bm.pk, date(2026,12,30))])
+            self.assertEqual(self.client.get(home.context['director_previous_url']).context['financial_home_counts']['diretoria'], 0)
+
+    def test_dispensa_de_aprovacao_nao_conta_como_decisao_no_card(self):
+        self.payment_calendar()
+        self.bm()
+        self.bm(operational='aprovado')
+        with self.settings(FINANCEIRO_EXIGIR_APROVACAO_DIRETORIA=False, FINANCEIRO_EXIGIR_APROVACAO_OPERACIONAL=False):
+            with patch('gestao_contratos.views.timezone.localdate', return_value=date(2026,11,9)):
+                counts = self.counts()
+        self.assertEqual((counts['autorizados'], counts['diretoria']), (0, 1))
 
     def test_painel_exclusivo_componente_completo_preservado(self):
         self.nf(self.bm(operational='aprovado',director='aprovado'),paid=True)

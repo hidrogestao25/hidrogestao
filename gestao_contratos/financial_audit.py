@@ -115,6 +115,12 @@ def configure(connection, **kwargs):
             lambda bm_id:int(current_rejection(connection.connection,bm_id) is not None))
         connection.connection.create_function('hidro_bm_cycle_authorized',1,
             lambda bm_id:bm_cycles.sql_payment_authorized(connection,bm_id))
+        def director_status(bm_id, original_status):
+            if not bm_cycles.enabled(connection):
+                return original_status
+            state = bm_cycles.cycle_state(connection.connection, bm_id)
+            return bm_cycles.director_payment_decision(state, original_status)[2]
+        connection.connection.create_function('hidro_bm_director_status', 2, director_status)
         for amount_kind in ('balance','authorized','unbilled'):
             connection.connection.create_function('hidro_bm_cycle_'+amount_kind+('_cents' if amount_kind=='authorized' else ''),1,
                 lambda bm_id,kind=amount_kind:bm_cycles.sql_amount(connection,bm_id,kind))
@@ -130,7 +136,10 @@ def configure(connection, **kwargs):
         connection.connection.create_function('hidro_bm_cycle_manager',1,cycle_manager)
         connection.connection.create_function('hidro_bm_cycle_liquidation',1,liquidation)
         if guard_writes not in connection.execute_wrappers:
-            connection.execute_wrappers.append(guard_writes)
+            # Um execute_wrapper temporário pode já estar ativo quando o
+            # Django abre a conexão. Preserve o LIFO dos temporários e a
+            # proteção financeira permanente na posição externa da pilha.
+            connection.execute_wrappers.insert(0, guard_writes)
 
 
 def install():

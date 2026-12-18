@@ -1468,7 +1468,16 @@ class NF(BusinessValidationMixin, models.Model):
     evento = models.ForeignKey(Evento, on_delete=models.PROTECT, related_name='nota_fiscal', null=True, blank=True)
     os = models.ForeignKey(OS, on_delete=models.PROTECT, related_name='nota_fiscal', null=True, blank=True)
     bm = models.ForeignKey(BM, on_delete=models.PROTECT, related_name='nota_fiscal', blank=True, null=True)
-    valor_pago = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    valor_pago = models.DecimalField(
+        'Valor pago bruto', max_digits=12, decimal_places=2, default=0,
+        help_text='Informe o valor total bruto da Nota Fiscal, antes das retenções e deduções. '
+                  'Este valor será utilizado nos cálculos financeiros do sistema.',
+    )
+    valor_pago_liquido = models.DecimalField(
+        'Valor pago líquido', max_digits=12, decimal_places=2, null=True, blank=True,
+        help_text='Informe o valor líquido da Nota Fiscal, após as retenções e deduções aplicáveis. '
+                  'Este campo possui caráter informativo e não interfere nos cálculos financeiros do sistema.',
+    )
     parcela_paga = models.PositiveIntegerField()
     data_pagamento = models.DateField(default=timezone.now)
     arquivo_nf = models.FileField(
@@ -1487,6 +1496,14 @@ class NF(BusinessValidationMixin, models.Model):
         from .payment_queries import cents
         try:cents(self.valor_pago)
         except (ValueError,ArithmeticError) as error:raise ValidationError({'valor_pago':str(error)}) from error
+        if self.valor_pago_liquido is not None:
+            field = self._meta.get_field('valor_pago_liquido')
+            try:
+                net = field.clean(self.valor_pago_liquido, self)
+            except ValidationError as error:
+                raise ValidationError({field.name: error}) from error
+            if net > Decimal(str(self.valor_pago)):
+                raise ValidationError({field.name: 'O valor pago líquido não pode ser superior ao valor pago bruto.'})
         if self.comprovante_pagamento and not self.comprovante_pagamento._committed:
             validate_upload(self.comprovante_pagamento.file)
         # Novos registros e edições exigem o vínculo, inclusive fora dos forms.
@@ -1551,6 +1568,11 @@ class NF(BusinessValidationMixin, models.Model):
         else:
             referencia = "Sem referência"
         return f"Nota Fiscal {self.id} - {referencia}"
+
+    @property
+    def diferenca_bruto_liquido(self):
+        if self.valor_pago_liquido is not None:
+            return self.valor_pago - self.valor_pago_liquido
 
     @property
     def total_pago(self):

@@ -1,0 +1,1 @@
+{% if nf.valor_pago_liquido is None %}Não informado{% else %}R$ {{ nf.valor_pago_liquido|floatformat:'2g' }}{% endif %}

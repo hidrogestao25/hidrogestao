@@ -136,10 +136,70 @@ def legacy_migration(fixture):
     assert m.PagamentoNF.objects.count() == 2
 
 
+def invoice_amount_migration(fixture):
+    from django.db import connection
+    from django.db.migrations.executor import MigrationExecutor
+    from . import models as m, payment_services
+    from .financial_audit import financial_audit_context
+
+    old = [("gestao_contratos", "0133_revisoes_diretoria_bm")]
+    new = [("gestao_contratos", "0134_nf_valor_pago_liquido")]
+    bm = fixture.bm(value='12000', operational='aprovado', director='aprovado')
+    paid = fixture.nf(bm, value='10000', paid=True)
+    open_invoice = fixture.nf(bm, value='2000')
+    # O fixture tem caixa, faturamento, medição, saldo e programação independentes.
+    from django.test import override_settings
+    with override_settings(FINANCEIRO_EXIGIR_APROVACAO_OPERACIONAL=False, FINANCEIRO_EXIGIR_APROVACAO_DIRETORIA=False):
+        payment_services.schedule(nf_id=open_invoice.pk, user=fixture.finance, valor=2000,
+                                   data_prevista=date(2026, 12, 20), motivo='Projeção sintética', key='migration')
+    expected = fixture.data(historico=True).indicators()
+    assert tuple(expected[k] for k in ('medido', 'faturado', 'pago', 'a_pagar')) == (12000, 12000, 10000, 2000), expected
+
+    def records():
+        with connection.cursor() as cursor:
+            tables = cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'gestao_contratos_%'").fetchall()
+            result = {}
+            for (name,) in tables:
+                cursor.execute(f'SELECT * FROM {connection.ops.quote_name(name)} ORDER BY rowid')
+                indexes = [index for index, column in enumerate(cursor.description) if column[0] != 'valor_pago_liquido']
+                result[name] = [tuple(row[index] for index in indexes) for row in cursor.fetchall()]
+            return result
+
+    def triggers():
+        with connection.cursor() as cursor:
+            return dict(cursor.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' ORDER BY rowid"))
+
+    MigrationExecutor(connection).migrate(old)
+    before = records()
+    original_triggers = triggers()
+    MigrationExecutor(connection).migrate(new)
+    assert records() == before
+    assert triggers().keys() == original_triggers.keys()
+    assert fixture.data(historico=True).indicators() == expected
+    assert set(m.NF.objects.values_list('valor_pago_liquido', flat=True)) == {None}
+    with connection.cursor() as cursor:
+        assert cursor.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+        assert not cursor.execute('PRAGMA foreign_key_check').fetchall()
+
+    with financial_audit_context(fixture.supply, 'Documento fiscal conferido'):
+        m.NF.objects.filter(pk=paid.pk).update(valor_pago_liquido=9350)
+    with_net = records()
+    assert fixture.data(historico=True).indicators() == expected
+    MigrationExecutor(connection).migrate(old)
+    assert records() == with_net
+    assert triggers() == original_triggers
+    MigrationExecutor(connection).migrate(new)
+    assert m.NF.objects.get(pk=paid.pk).valor_pago_liquido is None
+    assert m.NF.objects.get(pk=paid.pk).total_pago == 10000
+    assert fixture.data(historico=True).indicators() == expected
+    print('Medido=12000, faturado=12000, caixa=10000, saldo=2000 antes e depois.')
+
+
 def main():
-    checks = {"bm-decisions": bm_decisions, "payments": payments, "legacy-migration": legacy_migration}
+    checks = {"bm-decisions": bm_decisions, "payments": payments, "legacy-migration": legacy_migration,
+              "nf-amount-migration": invoice_amount_migration}
     if len(sys.argv) != 2 or sys.argv[1] not in checks:
-        raise SystemExit("Informe bm-decisions, payments ou legacy-migration.")
+        raise SystemExit("Informe um cenário: " + ', '.join(checks))
     name = sys.argv[1]
     # Configuração aplicada somente a este subprocesso de testes.
     os.environ["DJANGO_DEBUG"] = "True"

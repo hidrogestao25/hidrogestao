@@ -1023,29 +1023,41 @@ class FiltroBMsPrevisaoForm(forms.Form):
     fornecedor_bm = forms.ModelChoiceField(label='Fornecedor', required=False,
         queryset=EmpresaTerceira.objects.none(), empty_label='Todos os fornecedores',
         widget=forms.Select(attrs={'class':'form-select'}))
-    situacao_pagamento_bm = forms.ChoiceField(label='Aprovação do pagamento', required=False,
+    situacao_pagamento_bm = forms.ChoiceField(label='Aprovação do pagamento pela Diretoria', required=False,
         choices=PAYMENT_CHOICES, widget=forms.Select(attrs={'class':'form-select'}))
 
     def __init__(self, *args, bms=(), **kwargs):
         super().__init__(*args, **kwargs)
-        supplier_ids = {contract.empresa_terceira_id for bm in bms
+        self.bms_with_approval = [bm for bm in bms if self.has_approval(bm)]
+        supplier_ids = {contract.empresa_terceira_id for bm in self.bms_with_approval
             if (contract := bm.contrato_financeiro) is not None}
         self.fields['fornecedor_bm'].queryset = EmpresaTerceira.objects.filter(
             pk__in=supplier_ids).order_by('nome','pk')
 
-    def filter_rows(self, bms):
+    @staticmethod
+    def has_approval(bm):
+        director_status = (bm.pagamento_diretoria or {}).get('status')
+        if 'aprovado' in (bm.status_coordenador, bm.status_gerente, bm.status_lider_documental,
+                          bm.status_lider_financeiro, director_status):
+            return True
+        cycle = bm.ciclo_contexto or {}
+        renewal = cycle.get('decisions', {}).get('gerencia')
+        return bool(renewal and renewal['situacao'] == 'aprovado'
+                    and (cycle['preserves_approvals'] or renewal['versao_material'] == cycle['version']))
+
+    def filter_rows(self):
         if not self.is_valid():
             return []
         supplier = self.cleaned_data.get('fornecedor_bm')
         status = self.cleaned_data.get('situacao_pagamento_bm')
-        return [bm for bm in bms
+        return [bm for bm in self.bms_with_approval
             if (not supplier or bm.contrato_financeiro and bm.contrato_financeiro.empresa_terceira_id == supplier.pk)
             and (not status or bm.pagamento_diretoria and bm.pagamento_diretoria['status'] == status)]
 
     def export_criteria(self):
         supplier = self.cleaned_data.get('fornecedor_bm')
         return [('Fornecedor dos BMs', supplier.nome if supplier else 'Todos os fornecedores'),
-            ('Aprovação do pagamento dos BMs', dict(self.PAYMENT_CHOICES)[self.cleaned_data.get('situacao_pagamento_bm') or ''])]
+            (self.fields['situacao_pagamento_bm'].label, dict(self.PAYMENT_CHOICES)[self.cleaned_data.get('situacao_pagamento_bm') or ''])]
 
 
 class FiltroFinanceiroForm(FiltroPrevisaoForm):
@@ -1157,11 +1169,33 @@ class BMForm(forms.ModelForm):
         return parse_decimal_from_form_value(self.cleaned_data.get("valor_pago"), empty_value=None)
 
 
+class NFNetAmountField(forms.CharField):
+    def __init__(self, **kwargs):
+        field = NF._meta.get_field('valor_pago_liquido')
+        super().__init__(label=field.verbose_name, help_text=field.help_text, required=False, **kwargs)
+
+    def prepare_value(self, value):
+        if isinstance(value, Decimal):
+            return format_decimal_for_br_input(value)
+        return value
+
+    def to_python(self, value):
+        raw = super().to_python(value)
+        if not raw:
+            return None
+        if not re.fullmatch(r'-?(?:[0-9]+(?:[.,][0-9]{1,2})?|[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]{1,2})', raw):
+            raise forms.ValidationError('Informe o valor pago líquido com até duas casas decimais, como 1.234,56.')
+        return parse_decimal_from_form_value(raw)
+
+
 class NFForm(forms.ModelForm):
     justificativa_correcao = forms.CharField(label='Justificativa da correção de NF paga',
         required=False, max_length=4000, widget=forms.Textarea(attrs={'class':'form-control','rows':2}))
     valor_pago = forms.CharField(
         widget=forms.TextInput(attrs={"class": "form-control money", "placeholder": "0,00"})
+    )
+    valor_pago_liquido = NFNetAmountField(
+        widget=forms.TextInput(attrs={"class": "form-control", "inputmode": "decimal", "placeholder": "0,00"}),
     )
 
     class Meta:
@@ -1169,7 +1203,7 @@ class NFForm(forms.ModelForm):
         fields = [
             "bm",
             "numero_nf", "serie", "tipo_documento", "data_emissao", "chave_acesso",
-            "valor_pago",
+            "valor_pago", "valor_pago_liquido",
             "parcela_paga",
             "data_pagamento",
             "arquivo_nf",
@@ -1225,9 +1259,13 @@ class NFForm(forms.ModelForm):
             f"BM {bm.numero_bm} — participação #{bm.pk} — Parcela {bm.parcela_paga} — "
             f"{'Aprovação operacional pendente ou reprovada' if not operational_requirement_met(bm) else 'Autorizado pela Diretoria' if bm.aprovacao_pagamento == 'aprovado' else 'Pagamento liberado temporariamente para carga histórica' if not requires_director_approval() else 'Pagamento ainda não autorizado pela Diretoria'}"
         )
-        self.fields["valor_pago"].label = "Valor da NF"
-        if self.instance and self.instance.valor_pago is not None:
-            self.initial["valor_pago"] = format_decimal_for_br_input(self.instance.valor_pago)
+        gross_field = NF._meta.get_field('valor_pago')
+        self.fields['valor_pago'].label = gross_field.verbose_name
+        self.fields['valor_pago'].help_text = gross_field.help_text
+        self.initial['valor_pago'] = format_decimal_for_br_input(self.instance.valor_pago)
+        if self.instance._state.adding:
+            self.fields['valor_pago_liquido'].required = True
+            self.fields['valor_pago_liquido'].error_messages['required'] = 'Informe o valor pago líquido.'
         self.fields["financeiro_autorizou"].label = "Pagamento realizado ao fornecedor"
         self.fields["financeiro_autorizou"].required = False
         self.fields["nf_dentro_prazo"].required = False

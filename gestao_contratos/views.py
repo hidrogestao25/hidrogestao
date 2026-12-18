@@ -16,7 +16,8 @@ from .permissions import (object_access, can_view_object, can_access_document, a
                           INTERNAL_ROLES, can_change_nf, financeiro_read_only,
                           bm_has_valid_operational_approval, PAID_NF_READ_ONLY_MESSAGE,
                           can_read_os, can_write_os_scope, is_internal)
-from .workflows import locked_action, sync_paid_total, lock_payment_origin, claim_once, audit_nf_deletion
+from .workflows import (locked_action, locked_nf_creation, save_created_nf, sync_paid_total,
+                        lock_payment_origin, claim_once, claim_nf_submission, audit_nf_deletion)
 from .forms import parse_decimal_from_form_value, DadosBancariosFornecedorForm, FiltroFinanceiroForm
 from .forms import RenegociacaoValorForm, RenegociacaoPrazoForm, RevisaoProspeccaoForm
 from . import prospeccao_services as prospect_services
@@ -31,6 +32,7 @@ from smtplib import SMTPException
 from django.core.mail import EmailMultiAlternatives, send_mail as django_send_mail
 from django.core.paginator import Paginator
 from django.db.models import Sum, Q, F, DecimalField, Avg, Prefetch, Count, Max, Min, DateField, OuterRef, Subquery
+from django.db.models import prefetch_related_objects
 from decimal import Decimal
 from django.db.models.functions import Coalesce, Greatest
 from django.shortcuts import render, redirect, get_object_or_404
@@ -40,6 +42,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.html import escape, strip_tags
 from django.views.generic.edit import CreateView
 from .models import Contrato, Cliente, EmpresaTerceira, ContratoTerceiros, SolicitacaoProspeccao, Indicadores, PropostaFornecedor, DocumentoContratoTerceiro, DocumentoBM, Evento, CalendarioPagamento, BM, NF, AvaliacaoFornecedor, NFCliente, SolicitacaoOrdemServico, OS, SolicitacaoContrato, AditivoContratoTerceiro, RegistroAuditoria, ConfiguracaoSLA, Feriado
+from .models import CentroDeTrabalho
 from .forms import ContratoForm, ClienteForm, FornecedorForm, ContratoFornecedorForm, SolicitacaoProspeccaoForm, DocumentoContratoTerceiroForm, DocumentoBMForm, EventoPrevisaoForm, EventoEntregaForm, FiltroPrevisaoForm, BMForm, NFForm, NFClienteForm, SolicitacaoOrdemServicoForm, SolicitacaoOrdemServicoSemContratoForm, UploadContratoOSForm, RegistroEntregaOSForm, OrdemServicoForm, SolicitacaoContratoForm, ContratoModalForm, SolicitacaoGuardaChuvaForm, SolicitacaoAditivoContratoTerceiroForm, DocumentoAditivoContratoTerceiroForm, DocumentoAditivoAssinadoContratoTerceiroForm
 
 import plotly.graph_objs as go
@@ -54,6 +57,7 @@ import json
 from datetime import date
 import hashlib
 import zipfile
+import re
 import openpyxl
 from django.http import HttpResponse, JsonResponse, Http404
 from openpyxl import Workbook
@@ -66,6 +70,8 @@ from pathlib import Path
 from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
+from contextvars import ContextVar
+from functools import wraps
 
 User = get_user_model()
 
@@ -684,6 +690,12 @@ def build_contract_document_preview(request_post, existing_document=None):
 
 def replace_placeholders_in_docm(template_path, replacements):
     namespace = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    # Sem ocorrência inicial, nenhuma substituição sequencial pode começar.
+    markers = None
+    if type(replacements) is dict and replacements and all(
+        type(key) is str and type(value) is str for key, value in replacements.items()
+    ):
+        markers = re.compile("|".join(re.escape(key) for key in replacements))
     output_buffer = BytesIO()
     with zipfile.ZipFile(template_path, "r") as source_docm, zipfile.ZipFile(output_buffer, "w") as target_docm:
         for file_info in source_docm.infolist():
@@ -691,11 +703,13 @@ def replace_placeholders_in_docm(template_path, replacements):
             if file_info.filename.startswith("word/") and file_info.filename.endswith(".xml"):
                 root = ET.fromstring(content)
                 changed = False
-                for paragraph in root.findall(".//w:p", namespace):
+                for paragraph in root.iterfind(".//w:p", namespace):
                     text_nodes = paragraph.findall(".//w:t", namespace)
                     if not text_nodes:
                         continue
                     original_text = "".join(node.text or "" for node in text_nodes)
+                    if markers is not None and not markers.search(original_text):
+                        continue
                     updated_text = original_text
                     for placeholder, replacement in replacements.items():
                         updated_text = updated_text.replace(placeholder, replacement)
@@ -951,7 +965,7 @@ def build_latest_audit_map(model_class, object_ids):
     ).exclude(detalhes__startswith="solicitacao:").order_by("object_id", "-data_hora")
 
     latest_audits = {}
-    for audit in audits:
+    for audit in audits.iterator():
         latest_audits.setdefault(audit.object_id, audit)
     return latest_audits
 
@@ -992,18 +1006,14 @@ def build_bm_approval_audit_map(bms):
         if not audit_list or not approval_datetime:
             return None
 
-        matching_audits = [
-            audit
-            for audit in audit_list
-            if abs((audit.data_hora - approval_datetime).total_seconds()) <= 300
-        ]
-        if not matching_audits:
-            return None
-
-        return min(
-            matching_audits,
-            key=lambda audit: abs((audit.data_hora - approval_datetime).total_seconds()),
-        )
+        nearest = None
+        best_distance = 300
+        for audit in audit_list:
+            distance = abs((audit.data_hora - approval_datetime).total_seconds())
+            if distance < best_distance or (distance == best_distance and nearest is None):
+                nearest = audit
+                best_distance = distance
+        return nearest
 
     for bm in bms:
         audit_list = audits_by_bm.get(bm.id, [])
@@ -1038,10 +1048,31 @@ def normalize_to_date(value):
     return value
 
 
+_sla_request_config = ContextVar('sla_request_config', default=None)
+
+
+def reuse_sla_configuration(view):
+    """Reutiliza apenas configurações administrativas no painel da requisição."""
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        token = _sla_request_config.set({})
+        try:
+            return view(*args, **kwargs)
+        finally:
+            _sla_request_config.reset(token)
+    return wrapped
+
+
 def build_holiday_date_set():
-    return set(
+    request_config = _sla_request_config.get()
+    if request_config is not None and 'holidays' in request_config:
+        return request_config['holidays']
+    holiday_dates = set(
         Feriado.objects.filter(ativo=True).values_list("data", flat=True)
     )
+    if request_config is not None:
+        request_config['holidays'] = holiday_dates
+    return holiday_dates
 
 
 def business_days_between(start_value, end_value, holiday_dates=None):
@@ -1049,6 +1080,11 @@ def business_days_between(start_value, end_value, holiday_dates=None):
     end_date = normalize_to_date(end_value)
     if not start_date or not end_date or end_date <= start_date:
         return 0
+
+    if not holiday_dates and type(start_date) is date and type(end_date) is date:
+        weeks, remainder = divmod((end_date - start_date).days, 7)
+        weekday = start_date.weekday()
+        return weeks * 5 + sum((weekday + step) % 7 < 5 for step in range(1, remainder + 1))
 
     holiday_dates = holiday_dates or set()
     current_date = start_date
@@ -1082,6 +1118,9 @@ def add_business_days(start_value, business_days, holiday_dates=None):
 
 
 def get_sla_config_map():
+    request_config = _sla_request_config.get()
+    if request_config is not None and 'sla' in request_config:
+        return request_config['sla']
     config_rows = list(
         ConfiguracaoSLA.objects.filter(ativo=True).order_by("tipo_fluxo", "ordem", "nome_etapa")
     )
@@ -1102,6 +1141,8 @@ def get_sla_config_map():
                     "ativo": True,
                 },
             )
+    if request_config is not None:
+        request_config['sla'] = config_map
     return config_map
 
 
@@ -2500,6 +2541,7 @@ def guia_permissoes(request):
 
 
 @login_required
+@reuse_sla_configuration
 def indicadores_suprimento(request):
     if getattr(request.user, "grupo", None) != "suprimento":
         messages.error(request, "Voce nao tem permissao para acessar os indicadores de suprimento.")
@@ -4285,6 +4327,7 @@ def duplicar_os_cadastrada(request, pk):
 #    return user.is_authenticated and getattr(user, "grupo", None) == "financeiro"
 
 @login_required
+@reuse_sla_configuration
 def home(request):
     user = request.user
     hoje = timezone.now().date()
@@ -5194,7 +5237,7 @@ def lista_contratos(request):
     if not show_encerrados:
         contratos = contratos.exclude(status='encerrado')
 
-    contratos = contratos.order_by('-data_inicio')
+    contratos = contratos.order_by('-data_inicio').prefetch_related("cliente", "coordenador", "lider_contrato")
 
     paginator = Paginator(contratos, 10)
     page_number = request.GET.get('page')
@@ -5303,7 +5346,9 @@ def lista_contratos_fornecedor(request):
         contratos = contratos.exclude(status='encerrado')
 
     # Ordenar e paginar
-    contratos = contratos.order_by('-data_inicio')
+    contratos = contratos.order_by('-data_inicio').prefetch_related(
+        "cod_projeto__cliente", "empresa_terceira", "coordenador", "lider_contrato",
+    )
     paginator = Paginator(contratos, 10)
     page_number = request.GET.get('page')
     page_obj = paginator.get_page(page_number)
@@ -5902,7 +5947,8 @@ def contrato_fornecedor_detalhe(request, pk):
             height=450
         )
 
-    comparativo_div = plot(fig_comp, auto_open=False, output_type="div")
+    # O grafico acumulado, quando exibido, ja inclui a biblioteca desta versao.
+    comparativo_div = plot(fig_comp, auto_open=False, output_type="div", include_plotlyjs=not plot_div)
 
 
     return render(
@@ -9100,7 +9146,7 @@ def lista_ordens_servico(request):
             Q(contrato__num_contrato__icontains=search_query)
         ).order_by('-criado_em')
 
-    os = os.order_by('-criado_em')
+    os = os.order_by('-criado_em').prefetch_related("cod_projeto__cliente", "lider_contrato")
     paginator = Paginator(os, 10)
     page_number = request.GET.get('page')
     page_obj = paginator.get_page(page_number)
@@ -11212,6 +11258,26 @@ def prepare_forecast_bms(user,queryset):
     return prepare_payment_rows(bms,user)
 
 
+def prefetch_forecast_origins(queryset, *relations):
+    """Carrega relações diretas sem exceder a profundidade do SQLite.
+
+    Django 5.2 pode expandir o prefetch de uma FK em uma expressão OR por
+    identificador. A consulta principal continua com seus filtros e ordenação.
+    Relações concentradas mantêm o prefetch único e as dispersas usam lotes.
+    """
+    origins = list(queryset)
+    batch_size = 500
+    fields = {relation.split('__', 1)[0] for relation in relations}
+    if len(origins) <= batch_size or all(
+        len({getattr(origin, field + '_id') for origin in origins}) <= batch_size
+        for field in fields
+    ):
+        prefetch_related_objects(origins, *relations)
+    else:
+        for start in range(0, len(origins), batch_size):
+            prefetch_related_objects(origins[start:start+batch_size], *relations)
+
+
 @login_required
 def previsao_pagamentos(request):
     if request.user.grupo not in ["suprimento", "gerente", "gerente_lider", "diretoria", "financeiro", "gerente_contrato"]:
@@ -11250,18 +11316,12 @@ def previsao_pagamentos(request):
         data_inicio_filtro,forecast_period_notice=forecast_period_start(data_inicial,data_limite)
         forecast_start=data_inicio_filtro
 
-        filtros_base = Q(
+        filtros_periodo = Q(
             Q(data_prevista_pagamento__range=[data_inicio_filtro, data_limite]) |
             Q(nota_fiscal__movimentos__data_pagamento__range=[data_inicio_filtro, data_limite])
         )
-
-        filtros_os = Q(
-            Q(data_prevista_pagamento__range=[data_inicio_filtro, data_limite]) |
-            Q(nota_fiscal__movimentos__data_pagamento__range=[data_inicio_filtro, data_limite])
-        )
-
-        eventos = filter_payment_events_for_user(usuario, filtros_base)
-        os_queryset = filter_payment_os_for_user(usuario, filtros_os)
+        eventos = filter_payment_events_for_user(usuario, filtros_periodo)
+        os_queryset = filter_payment_os_for_user(usuario, filtros_periodo)
 
         if usuario.grupo not in ["suprimento", "diretoria", "financeiro", "gerente", "gerente_lider", "gerente_contrato"]:
             return redirect('home')
@@ -11275,6 +11335,24 @@ def previsao_pagamentos(request):
         os_queryset = os_queryset.distinct().order_by('data_prevista_pagamento', 'data_pagamento')
         cash_events=pq.origin_cash(eventos,'evento',data_inicio_filtro,data_limite)
         cash_orders=pq.origin_cash(os_queryset,'os',data_inicio_filtro,data_limite)
+
+        # As consultas principais definem o conjunto e a ordem da previsão.
+        # Busque os relacionamentos em lote sem acrescentar joins a essas consultas.
+        event_relations = (
+            "contrato_terceiro__cod_projeto",
+            "contrato_terceiro__coordenador",
+            "contrato_terceiro__lider_contrato",
+            "empresa_terceira",
+        )
+        order_relations = (
+            "cod_projeto", "coordenador", "lider_contrato", "contrato__empresa_terceira",
+        )
+        if show_forecast_charts:
+            event_relations += (
+                "contrato_terceiro__cod_projeto__coordenador",
+                "contrato_terceiro__cod_projeto__lider_contrato",
+            )
+            order_relations += ("cod_projeto__coordenador", "cod_projeto__lider_contrato")
 
         def data_no_periodo(data):
             return data and data_inicio_filtro <= data <= data_limite
@@ -11308,14 +11386,11 @@ def previsao_pagamentos(request):
             return ordem_servico.coordenador or (projeto.coordenador if projeto else None)
 
         def centros_lider_tecnico(coordenador_ref):
-            if not coordenador_ref:
-                return ["Sem Centro"]
-            centros = list(coordenador_ref.centros.order_by("codigo", "nome"))
-            if not centros:
+            if not coordenador_ref or not coordenador_ref._centros_previsao:
                 return ["Sem Centro"]
             return [
                 f"{centro.nome} ({centro.codigo})" if centro.codigo else centro.nome
-                for centro in centros
+                for centro in coordenador_ref._centros_previsao
             ]
 
         def referencias_evento(evento):
@@ -11346,31 +11421,36 @@ def previsao_pagamentos(request):
             for centro in centros:
                 totais[centro][mes][tipo] += valor_por_centro
 
-        def totais_mensais_por_categoria(chave):
-            rotulos_sem_referencia = {
-                "projeto": "Sem Projeto",
-                "coordenador": "Sem Líder Técnico",
-                "lider": "Sem Líder de Contrato",
+        def totais_mensais_por_categoria():
+            categorias = (
+                ("projeto", "Sem Projeto"),
+                ("coordenador", "Sem Líder Técnico"),
+                ("lider", "Sem Líder de Contrato"),
+            )
+            totais = {
+                categoria: defaultdict(lambda: defaultdict(lambda: defaultdict(Decimal)))
+                for categoria, _ in categorias
             }
-            totais = defaultdict(lambda: defaultdict(lambda: defaultdict(Decimal)))
+
+            def acumular(referencias, data_prevista, valor_previsto, movimentos):
+                mes_previsto = mes_referencia(data_prevista) if data_no_periodo(data_prevista) else None
+                for (categoria, rotulo_padrao), referencia in zip(categorias, referencias):
+                    chave = referencia or rotulo_padrao
+                    if mes_previsto:
+                        totais[categoria][chave][mes_previsto]["Previsto"] += valor_previsto or 0
+                    for dia, valor in movimentos:
+                        if dia:
+                            totais[categoria][chave][mes_referencia(dia)]["Pago"] += valor
+
             for evento in eventos:
-                projeto, coordenador_nome, lider_nome = referencias_evento(evento)
-                chave_nome = {"projeto": projeto, "coordenador": coordenador_nome, "lider": lider_nome}[chave]
-                chave_nome = chave_nome or rotulos_sem_referencia[chave]
-                if data_no_periodo(evento.data_prevista_pagamento):
-                    totais[chave_nome][mes_referencia(evento.data_prevista_pagamento)]["Previsto"] += evento.valor_previsto or 0
-                for day,amount in cash_events.get(evento.pk,[]):
-                    if day:totais[chave_nome][mes_referencia(day)]["Pago"] += amount
+                acumular(referencias_evento(evento), evento.data_prevista_pagamento,
+                         evento.valor_previsto, cash_events.get(evento.pk, ()))
             for ordem_servico in os_queryset:
-                projeto, coordenador_nome, lider_nome = referencias_os(ordem_servico)
-                chave_nome = {"projeto": projeto, "coordenador": coordenador_nome, "lider": lider_nome}[chave]
-                chave_nome = chave_nome or rotulos_sem_referencia[chave]
-                if data_no_periodo(ordem_servico.data_prevista_pagamento):
-                    totais[chave_nome][mes_referencia(ordem_servico.data_prevista_pagamento)]["Previsto"] += ordem_servico.valor or 0
-                for day,amount in cash_orders.get(ordem_servico.pk,[]):
-                    if day:totais[chave_nome][mes_referencia(day)]["Pago"] += amount
+                acumular(referencias_os(ordem_servico), ordem_servico.data_prevista_pagamento,
+                         ordem_servico.valor, cash_orders.get(ordem_servico.pk, ()))
             return totais
 
+        prefetch_forecast_origins(eventos, *event_relations)
         pagamentos_eventos = [
             {
                 "tipo": "Evento",
@@ -11386,6 +11466,7 @@ def previsao_pagamentos(request):
             for evento in eventos
         ]
 
+        prefetch_forecast_origins(os_queryset, *order_relations)
         pagamentos_os = [
             {
                 "tipo": "OS",
@@ -11507,7 +11588,8 @@ def previsao_pagamentos(request):
 
 
             # ==== GRÁFICO 2: POR COORDENADOR ====
-            pagamentos_por_coordenador = totais_mensais_por_categoria("coordenador")
+            pagamentos_por_categoria = totais_mensais_por_categoria()
+            pagamentos_por_coordenador = pagamentos_por_categoria["coordenador"]
             fig_barra = go.Figure()
             for coord in sorted(pagamentos_por_coordenador):
                 valores = []
@@ -11533,7 +11615,7 @@ def previsao_pagamentos(request):
             grafico_barras = plot(fig_barra, output_type='div', include_plotlyjs=False, config={'responsive':True,'displaylogo':False})
 
             # ==== GRÁFICO 2.1: POR LÍDER DE CONTRATO ====
-            pagamentos_por_lider = totais_mensais_por_categoria("lider")
+            pagamentos_por_lider = pagamentos_por_categoria["lider"]
             fig_barra_lider = go.Figure()
             for lider in sorted(pagamentos_por_lider):
                 valores = []
@@ -11559,7 +11641,7 @@ def previsao_pagamentos(request):
             grafico_barras_lider_contrato = plot(fig_barra_lider, output_type='div', include_plotlyjs=False, config={'responsive':True,'displaylogo':False})
 
             # ==== GRÁFICO 2.2: POR PROJETO ====
-            pagamentos_por_projeto = totais_mensais_por_categoria("projeto")
+            pagamentos_por_projeto = pagamentos_por_categoria["projeto"]
             fig_barra_proj = go.Figure()
             for proj in sorted(pagamentos_por_projeto):
                 valores = []
@@ -11619,6 +11701,15 @@ def previsao_pagamentos(request):
             grafico_barra = plot(fig_barra_final, output_type="div", include_plotlyjs=False, config={"responsive":True,"displaylogo":False})
 
             # ==== GRÁFICO 4: PREVISTO x PAGO POR CENTRO ====
+            coordenadores = [coordenador_evento(evento) for evento in eventos]
+            coordenadores.extend(coordenador_os(ordem_servico) for ordem_servico in os_queryset)
+            prefetch_related_objects(
+                [coordenador for coordenador in coordenadores if coordenador is not None],
+                Prefetch(
+                    "centros", queryset=CentroDeTrabalho.objects.order_by("codigo", "nome"),
+                    to_attr="_centros_previsao",
+                ),
+            )
             pagamentos_por_centro = defaultdict(lambda: defaultdict(lambda: defaultdict(Decimal)))
             for evento in eventos:
                 coordenador_ref = coordenador_evento(evento)
@@ -11701,7 +11792,7 @@ def previsao_pagamentos(request):
         bms=prepare_forecast_bms(usuario,forecast_bms(usuario,data_inicio_filtro,data_limite,filtro_bm,coordenador,
             cycle_filter=form.cleaned_data.get('ciclo',''),cycle_manager=form.cleaned_data.get('gerente_ciclo')))
         bm_filter_form=FiltroBMsPrevisaoForm(request.GET,bms=bms)
-        bms=bm_filter_form.filter_rows(bms)
+        bms=bm_filter_form.filter_rows()
         bm_params={'data_inicial':data_inicio_filtro.isoformat(),'data_limite':data_limite.isoformat(),'filtro_bm':filtro_bm}
         if form.cleaned_data.get('ciclo'):bm_params['ciclo']=form.cleaned_data['ciclo']
         if form.cleaned_data.get('gerente_ciclo'):bm_params['gerente_ciclo']=form.cleaned_data['gerente_ciclo'].pk
@@ -11785,7 +11876,7 @@ def download_bms_aprovados(request):
     bm_filter_form=FiltroBMsPrevisaoForm(request.GET,bms=all_bms)
     if not bm_filter_form.is_valid():return HttpResponse('Preencha os filtros de BMs corretamente.',status=400)
     approved_ids=set(bms_aprovados.values_list('pk',flat=True))
-    bms_aprovados=[bm for bm in bm_filter_form.filter_rows(all_bms) if bm.pk in approved_ids and bm.arquivo_bm]
+    bms_aprovados=[bm for bm in bm_filter_form.filter_rows() if bm.pk in approved_ids and bm.arquivo_bm]
 
     if not bms_aprovados:
         messages.error(request, "Nenhum BM aprovado encontrado para download nesse perÃ­odo.")
@@ -11857,7 +11948,7 @@ def exportar_bms_previsao_excel(request):
     from .forms import FiltroBMsPrevisaoForm
     bm_filter_form=FiltroBMsPrevisaoForm(request.GET,bms=bms)
     if not bm_filter_form.is_valid():return HttpResponse('Preencha os filtros de BMs corretamente.',status=400)
-    bms=bm_filter_form.filter_rows(bms)
+    bms=bm_filter_form.filter_rows()
     from .bm_forecast_exports import export_bms
     try:
         content=export_bms(request.user,bms,build_bm_approval_audit_map(bms),first=first,last=last,mode=mode,notice=notice,
@@ -12315,7 +12406,7 @@ def cadastrar_bm_os(request, os_id):
 
 @login_required
 @proteger_fluxo_solicitacao(Evento, key="evento_id")
-@locked_action(Evento, key="evento_id")
+@locked_nf_creation(Evento, key="evento_id")
 def cadastrar_nf(request, evento_id):
     if request.user.grupo not in ["suprimento", "financeiro"]:
         messages.error(request, "Você não tem permissão para isso!")
@@ -12336,8 +12427,10 @@ def cadastrar_nf(request, evento_id):
             nf = form.save(commit=False)
             nf.contrato = contrato
             nf.evento = evento
+            if not claim_nf_submission(nf):
+                return JsonResponse({"success": False, "error": "A identificação fiscal desta participação está sendo enviada novamente. Confira o cadastro e reabra o formulário."}, status=409)
             lock_payment_origin(evento)
-            nf.save()
+            save_created_nf(request, nf)
             sync_paid_total(evento)
             if not nf.financeiro_autorizou and nf.bm.aprovacao_pagamento != "aprovado":
                 messages.success(request, "NF cadastrada. Pagamento ainda não autorizado pela Diretoria.")
@@ -12360,29 +12453,20 @@ def cadastrar_nf(request, evento_id):
                     f"do contrato: {contrato}\n\n"
                     f"Foi cadastrada por: {request.user.get_full_name() or request.user.username} (Financeiro).\n\n"
                     f"Data de pagamento: {nf.data_pagamento}\n"
-                    f"Valor: R$ {nf.valor_pago}"
+                    f"Valor pago bruto: R$ {nf.valor_pago}"
                 )
 
-                # Enviar e-mail para suprimento
-                try:
-                    send_mail(
-                        assunto, mensagem,
-                        FROM_EMAIL,
-                        emails_suprimento,
-                        fail_silently=False,
-                    )
-                except Exception as e:
-                    messages.warning(request, f"Erro ao enviar e-mail para suprimentos: {e}")
+                def notify():
+                    try:
+                        send_mail(assunto, mensagem, FROM_EMAIL, emails_suprimento, fail_silently=False)
+                    except Exception as e:
+                        messages.warning(request, f"Erro ao enviar e-mail para suprimentos: {e}")
+                    try:
+                        send_mail(assunto, mensagem, FROM_EMAIL, email_coordenador, fail_silently=False)
+                    except Exception as e:
+                        messages.warning(request, f"Erro ao enviar e-mail para o coordenador: {e}")
 
-                try:
-                    send_mail(
-                        assunto, mensagem,
-                        FROM_EMAIL,
-                        email_coordenador,
-                        fail_silently=False,
-                    )
-                except Exception as e:
-                    messages.warning(request, f"Erro ao enviar e-mail para o coordenador: {e}")
+                transaction.on_commit(notify)
 
             return JsonResponse({"success": True})
         else:
@@ -12408,7 +12492,7 @@ def cadastrar_nf(request, evento_id):
 
 
 @login_required
-@locked_action(OS, key="os_id")
+@locked_nf_creation(OS, key="os_id")
 def cadastrar_nf_os(request, os_id):
     if request.user.grupo not in ["suprimento", "financeiro"]:
         messages.error(request, "Você não tem permissão para isso!")
@@ -12427,8 +12511,10 @@ def cadastrar_nf_os(request, os_id):
             nf.contrato = contrato
             nf.os = os_obj
             nf.evento = None
+            if not claim_nf_submission(nf):
+                return JsonResponse({"success": False, "error": "A identificação fiscal desta participação está sendo enviada novamente. Confira o cadastro e reabra o formulário."}, status=409)
             lock_payment_origin(os_obj)
-            nf.save()
+            save_created_nf(request, nf)
             sync_paid_total(os_obj)
             if not nf.financeiro_autorizou and nf.bm.aprovacao_pagamento != "aprovado":
                 messages.success(request, "NF cadastrada. Pagamento ainda não autorizado pela Diretoria.")
@@ -12952,65 +13038,117 @@ def financial_kpi_cards(stats):
 
 FINANCIAL_HOME_CARDS = (
     ('reprovados', 'BMs com pagamento reprovado pela Diretoria', 'Reprovações ainda não tratadas; saem ao reprogramar ou aprovar novamente.', 'danger', 'bm', {}),
-    ('autorizados', 'BMs aprovados pela Diretoria', 'Autorizações válidas, com ou sem NF e pagamento.', 'success', 'bm', {'autorizacao': 'autorizado'}),
-    ('diretoria', 'BMs aguardando Diretoria', 'Aprovados operacionalmente, aguardando autorização de pagamento.', 'warning', 'bm', {'autorizacao': 'diretoria'}),
-    ('operacional', 'BMs aguardando avaliação', 'Acompanhamento da aprovação operacional pela liderança ou gerência.', 'primary', 'bm', {'autorizacao': 'operacional'}),
-    ('sem_nf', 'BMs autorizados sem NF', 'Participações autorizadas sem NF vinculada em todo o histórico.', 'info', 'bm', {'autorizacao': 'autorizado'}),
+    ('autorizados', 'BMs aprovados pela Diretoria', 'Autorizações válidas sem NF vinculada.', 'success', 'bm', {'autorizacao': 'autorizado'}),
+    ('diretoria', 'BMs aguardando Diretoria', 'Aprovados operacionalmente, aguardando autorização de pagamento.', 'warning', 'bm', {}),
+    ('eventos_sem_medicao', 'Eventos previstos sem medição', 'Eventos com pagamento previsto no período atual e sem BM cadastrado.', 'info', 'evento', {}),
     ('pagamento', 'NFs aguardando pagamento', 'NFs liberadas com saldo pendente, incluindo pagamentos parciais.', 'success', 'nf', {'autorizacao': 'autorizado', 'pagamento': 'pendente'}),
     ('atencao', 'Registros que exigem atenção', 'BMs e NFs para revisão do contexto e do histórico.', 'danger', 'nf', {}),
 )
+FINANCIAL_PANEL_SELECTIONS = {key: (title, kind) for key, title, _, _, kind, _ in FINANCIAL_HOME_CARDS} | {
+    'operacional': ('BMs aguardando avaliação', 'bm'),
+    'sem_nf': ('BMs autorizados sem NF', 'bm'),
+}
 
 
-def financial_home_cards(counts):
-    return [dict(key=key, title=title, help=help_text, color=color, kind=kind, count=counts[key],
-        url=reverse('painel_financeiro') + '?' + urlencode({'historico': 'on', 'selecao': key, **filters}))
-        for key, title, help_text, color, kind, filters in FINANCIAL_HOME_CARDS]
+def financial_home_cards(counts, periods):
+    cards = []
+    for key, title, help_text, color, kind, filters in FINANCIAL_HOME_CARDS:
+        period = periods.get(key)
+        params = {'selecao': key, **filters}
+        if period:
+            params.update(data_inicial=period[0].isoformat(), data_limite=period[1].isoformat())
+        else:
+            params['historico'] = 'on'
+        cards.append(dict(key=key, title=title, help=help_text, color=color, kind=kind,
+                          count=counts[key], period=period, url=reverse('painel_financeiro') + '?' + urlencode(params)))
+    return cards
+
+
+def financial_home_director_period(request, current_period):
+    dates = list(CalendarioPagamento.objects.filter(data_pagamento__lt=current_period[0])
+                 .order_by('data_pagamento').values_list('data_pagamento', flat=True))
+    periods = [(previous + timedelta(days=1), last) for previous, last in zip(dates, dates[1:])]
+    requested = request.GET.get('diretoria_ate')
+    index = next((index for index, (_, last) in enumerate(periods) if last.isoformat() == requested), len(periods))
+    periods.append(current_period)
+    anchor = '#bms-aguardando-diretoria'
+    home_url = reverse('home')
+    previous_url = home_url + '?' + urlencode({'diretoria_ate': periods[index - 1][1].isoformat()}) + anchor if index else ''
+    if index == len(periods) - 1:
+        next_url = ''
+    elif index == len(periods) - 2:
+        next_url = home_url + anchor
+    else:
+        next_url = home_url + '?' + urlencode({'diretoria_ate': periods[index + 1][1].isoformat()}) + anchor
+    return periods[index], previous_url, next_url
 
 
 def build_financial_home_context(request):
-    # Pendências atuais em todo o histórico; a home não instancia filtros/gráficos.
+    today = timezone.localdate()
+    first, last, period_notice = financial_current_payment_period(today)
+    current_period = (first, last)
+    director_period, previous_url, next_url = financial_home_director_period(request, current_period)
     data = fq.FinancialData(request.user, {'historico': True})
+    pending_director = data.awaiting_director(*director_period)
+    unmeasured_events = fq.FinancialData(request.user, {'data_inicial': first, 'data_limite': last}).events_without_measurement()
     counts = data.home_counts()
-    cards = financial_home_cards(counts)
+    counts.update(diretoria=pending_director.count(), eventos_sem_medicao=unmeasured_events.count())
+    cards = financial_home_cards(counts, {'diretoria': director_period, 'eventos_sem_medicao': current_period})
+    return_url = request.get_full_path()
     lists = []
-    for key in ('reprovados', 'diretoria', 'autorizados', 'operacional', 'pagamento'):
+    for key in ('reprovados', 'diretoria', 'autorizados', 'eventos_sem_medicao', 'pagamento'):
         card = next(c for c in cards if c['key'] == key).copy()
-        qs = data.queries[key]
-        if card['kind'] == 'bm':
+        if key == 'eventos_sem_medicao':
+            card['rows'] = [fq.unmeasured_event_row(event, request.user) for event in unmeasured_events[:5]]
+        elif key == 'diretoria':
+            card['rows'] = fq.awaiting_director_rows(fq.eager_bms(pending_director.order_by('scheduled_date', 'pk'))[:5],
+                                                   request.user, return_url)
+        elif card['kind'] == 'bm':
+            qs = data.queries[key]
             if key == 'autorizados':
                 qs = qs.order_by('-data_aprovacao_diretor', '-data_pagamento', '-pk')
             else:
                 qs = qs.annotate(priority_date=Coalesce('evento__data_entrega', 'os__data_entrega', 'data_pagamento')).order_by('priority_date', 'pk')
-            card['rows'] = [fq.bm_row(bm, request.user, request.path) for bm in fq.eager_bms(qs)[:5]]
+            card['rows'] = [fq.bm_row(bm, request.user, return_url) for bm in fq.eager_bms(qs)[:5]]
             if key == 'reprovados':
                 from .bm_rejections import decorate
                 card['rows'] = [decorate(row) for row in card['rows']]
         else:
-            card['rows'] = fq.nf_rows(fq.eager_nfs(qs).order_by('data_pagamento', 'pk')[:5], request.user, request.path)
+            card['rows'] = fq.nf_rows(fq.eager_nfs(data.queries[key]).order_by('data_pagamento', 'pk')[:5], request.user, return_url)
         lists.append(card)
-    # Preserva o acompanhamento/SLA existente com prévias limitadas.
-    pending_qs = data.queries['aprovacao'].annotate(priority_date=Coalesce('evento__data_entrega', 'os__data_entrega', 'data_pagamento')).order_by('priority_date', 'pk')
-    pending = attach_bm_home_sla_displays(list(fq.eager_bms(pending_qs)[:5]))
-    pending.sort(key=lambda bm: -(getattr(bm, 'sla_display', {}) or {}).get('dias_uteis_decorridos', 0))
-    without_nf = list(fq.eager_bms(data.queries['sem_nf']).order_by('-data_pagamento', '-pk')[:5])
     return dict(painel_titulo='Painel do Financeiro', is_financeiro=True,
         financial_home_cards=cards, financial_home_counts=counts, financial_home_lists=lists,
-        bms_pendentes=pending, eventos_sem_nf=list({b.evento_id: b.evento for b in without_nf if b.evento_id}.values()))
+        director_previous_url=previous_url, director_next_url=next_url, financial_home_period_notice=period_notice)
 
 
 def financial_selection_context(request, data, key):
-    spec = next(c for c in FINANCIAL_HOME_CARDS if c[0] == key)
-    kind = request.GET.get('registro', 'nf') if key == 'atencao' else spec[4]
-    qs = data.queries['atencao_' + kind if key == 'atencao' else key].order_by('-data_pagamento', '-pk')
-    page = Paginator(fq.eager_bms(qs) if kind == 'bm' else fq.eager_nfs(qs), 20).get_page(request.GET.get('page'))
-    rows = [fq.bm_row(b, request.user, request.get_full_path()) for b in page] if kind == 'bm' else fq.nf_rows(page, request.user, request.get_full_path())
+    title, kind = FINANCIAL_PANEL_SELECTIONS[key]
+    if key == 'atencao':
+        kind = request.GET.get('registro', 'nf')
+    if kind == 'evento':
+        page = Paginator(data.events_without_measurement(), 20).get_page(request.GET.get('page'))
+        rows = [fq.unmeasured_event_row(event, request.user) for event in page]
+    else:
+        scheduled = key == 'diretoria' and not data.filters.get('historico')
+        if scheduled:
+            qs = data.awaiting_director(data.filters['data_inicial'], data.filters['data_limite']).order_by('scheduled_date', 'pk')
+        else:
+            qs = data.queries['atencao_' + kind if key == 'atencao' else key].order_by('-data_pagamento', '-pk')
+        page = Paginator(fq.eager_bms(qs) if kind == 'bm' else fq.eager_nfs(qs), 20).get_page(request.GET.get('page'))
+        return_url = request.get_full_path()
+        if scheduled:
+            rows = fq.awaiting_director_rows(page, request.user, return_url)
+        elif kind == 'bm':
+            rows = [fq.bm_row(b, request.user, return_url) for b in page]
+        else:
+            rows = fq.nf_rows(page, request.user, return_url)
     if key == 'reprovados':
         from .bm_rejections import decorate
         rows = [decorate(row) for row in rows]
     params = request.GET.copy(); params.pop('page', None)
     bm_params = params.copy(); bm_params['registro'] = 'bm'
     nf_params = params.copy(); nf_params['registro'] = 'nf'
-    return dict(key=key, title=spec[1], kind=kind, rows=rows, page_obj=page, pagination_query=params.urlencode(),
+    return dict(key=key, title=title, kind=kind, rows=rows, page_obj=page, pagination_query=params.urlencode(),
         bm_url='?' + bm_params.urlencode(), nf_url='?' + nf_params.urlencode())
 
 
@@ -13038,7 +13176,7 @@ def painel_financeiro(request):
     if not fq.can_view_exclusive_financial_panel(request.user):
         return HttpResponse('Esta página é exclusiva do grupo Financeiro.', status=403)
     selection = request.GET.get('selecao', '')
-    if selection and selection not in {c[0] for c in FINANCIAL_HOME_CARDS}:
+    if selection and selection not in FINANCIAL_PANEL_SELECTIONS:
         return HttpResponse('Seleção financeira inválida.', status=400)
     if selection == 'atencao' and request.GET.get('registro', 'nf') not in {'bm', 'nf'}:
         return HttpResponse('Tipo de registro inválido.', status=400)

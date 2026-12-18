@@ -11,6 +11,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import PermissionDenied
 from django.db.models import Q, F, Case, When, Value, IntegerField, BooleanField, Exists, OuterRef, Count, Sum, Func, CharField, BigIntegerField, Subquery
 from django.db.models.functions import Coalesce, TruncMonth
+from django.db.models.lookups import Exact
 from django.urls import reverse
 
 from . import models as m
@@ -148,9 +149,14 @@ def nf_attention_query():
 
 def bm_home_stages():
     valid = ~bm_attention_query()
+    director_status = Func(F('pk'), F('aprovacao_pagamento'), function='hidro_bm_director_status', output_field=CharField())
+    waiting_for_director = (
+        operational_query() & cycle_stage_query(['sem_ciclo', 'inicial', 'preservado'])
+        | cycle_stage_query(['diretoria'])
+    )
     return {
-        "autorizados": valid & authorized_query(),
-        "diretoria": valid & payment_operational_query() & (Q(aprovacao_pagamento="pendente") | cycle_stage_query(['diretoria'])),
+        "autorizados": valid & authorized_query() & Q(Exact(director_status, 'aprovado'), has_nf=False),
+        "diretoria": valid & waiting_for_director & Q(Exact(director_status, 'pendente')),
         "operacional": valid & (~operational_query() | cycle_stage_query(['gerencia','sem_gerente'])),
     }
 
@@ -287,7 +293,7 @@ class FinancialData:
         """Contagens de participações/lançamentos, sem somas ou planejamento."""
         counts = self.bms.aggregate(
             reprovados=Count('pk', filter=rejection_pending_query()),
-            **{key: Count("pk", filter=condition) for key, condition in bm_home_stages().items()},
+            **{key: Count("pk", filter=condition) for key, condition in bm_home_stages().items() if key != 'diretoria'},
             sem_nf=Count("pk", filter=~bm_attention_query() & authorized_query() & Q(has_nf=False)),
             atencao_bm=Count("pk", filter=bm_attention_query()),
         )
@@ -297,6 +303,19 @@ class FinancialData:
         ))
         counts["atencao"] = counts["atencao_bm"] + counts["atencao_nf"]
         return counts
+
+    def awaiting_director(self, first, last):
+        return self.bms_scope.filter(bm_home_stages()['diretoria']).annotate(
+            scheduled_date=bm_cycles.scheduled_date_expression(),
+        ).filter(scheduled_date__range=(first, last))
+
+    def events_without_measurement(self):
+        for queryset, _ in self.planned_origins():
+            if queryset.model is m.Evento:
+                return queryset.filter(~Exists(m.BM.objects.filter(evento_id=OuterRef('pk')))).select_related(
+                    'contrato_terceiro__empresa_terceira', 'contrato_terceiro__cod_projeto',
+                ).order_by('data_prevista_pagamento', 'pk')
+        return m.Evento.objects.none()
 
     def indicators(self, *, by_contract=False):
         bm_expressions = dict(
@@ -467,6 +486,22 @@ def bm_row(bm, user, next_url=""):
         nf_create_url=(reverse("cadastrar_nf" if bm.evento_id else "cadastrar_nf_os", args=[origin.pk]) + "?" + urlencode({"bm": bm.pk})) if origin and contract else "")
     row['ciclo']=cycle_info(bm,user)
     return row
+
+
+def unmeasured_event_row(event, user):
+    row = context_links(user, event.contrato_terceiro, event)
+    row.update(kind='evento', id=event.pk, value=event.valor_previsto, date=event.data_prevista_pagamento,
+               detail_url=row['origin_url'], status='Sem medição')
+    return row
+
+
+def awaiting_director_rows(bms, user, next_url):
+    rows = []
+    for bm in bms:
+        row = bm_row(bm, user, next_url)
+        row.update(date=bm.scheduled_date, operational='Aprovado', director='Pendente', authorized=False)
+        rows.append(row)
+    return rows
 
 
 def nf_rows(nfs, user, next_url=""):

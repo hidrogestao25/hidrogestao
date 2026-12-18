@@ -25,18 +25,12 @@ def payment_info(bm, user, *, notes=None):
     cycle = state['cycle'] if state else None
     decision_cycle = cycle if cycle and cycle['tipo'] != 'inicial' else None
     preserved = bool(state and state.get('preserves_approvals'))
-    if preserved:
-        cycle = state.get('approval_sources', {}).get('diretoria')
-    current_cycle = cycle if cycle and cycle['tipo'] != 'inicial' else None
+    current_cycle, decision, status = cycles.director_payment_decision(state, bm.aprovacao_pagamento)
     version = state['version'] if state else cycles.financial_state(cycles.raw_connection(), bm.pk)['version']
-    status = bm.aprovacao_pagamento
     fallback = bm.justificativa_reprovacao_diretor if status == 'reprovado' else bm.justificativa_aprovacao_diretor
     can_decide = user_can_approve_bm_payment(user, bm)
     if current_cycle:
-        decision = state.get('decisions', {}).get('diretoria')
-        valid = decision and (preserved or decision['versao_material'] == version)
-        status = decision['situacao'] if valid else 'pendente'
-        fallback = decision['justificativa'] if valid else ''
+        fallback = decision['justificativa'] if decision else ''
         can_decide = cycles.director_change_allowed(state, user)
     if decision_cycle:
         can_decide = cycles.director_change_allowed(state, user)

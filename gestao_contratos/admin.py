@@ -7,8 +7,9 @@ from django.db.models import Q
 from django.core.exceptions import FieldDoesNotExist
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from django.utils import formats
 
-from .forms import ContratoFornecedorForm
+from .forms import ContratoFornecedorForm, NFNetAmountField
 from .permissions import can_change_nf, payment_registration_error, can_write_os_scope
 from .workflows import sync_paid_total, lock_payment_origin, audit_nf_deletion
 from .models import (
@@ -345,6 +346,7 @@ admin.site.register(BM, BMAdmin)
 class NFAuditAdminForm(forms.ModelForm):
     justificativa_correcao=forms.CharField(required=False,max_length=4000,
         label='Justificativa da correção de NF paga',widget=forms.Textarea)
+    valor_pago_liquido = NFNetAmountField(widget=forms.TextInput(attrs={'inputmode': 'decimal'}))
     class Meta:
         model=NF
         fields='__all__'
@@ -352,6 +354,22 @@ class NFAuditAdminForm(forms.ModelForm):
 
 class NFAdmin(DefaultAdmin):
     form=NFAuditAdminForm
+
+    class Media:
+        js = ('js/nf_valores.js',)
+
+    def get_list_display(self, request):
+        return [*super().get_list_display(request), 'valor_bruto_display', 'valor_liquido_display']
+
+    @admin.display(description='Valor pago bruto', ordering='valor_pago')
+    def valor_bruto_display(self, obj):
+        return f'R$ {formats.number_format(obj.valor_pago, 2, force_grouping=True)}'
+
+    @admin.display(description='Valor pago líquido', ordering='valor_pago_liquido', empty_value='Não informado')
+    def valor_liquido_display(self, obj):
+        if obj.valor_pago_liquido is not None:
+            return f'R$ {formats.number_format(obj.valor_pago_liquido, 2, force_grouping=True)}'
+
     delete_confirmation_template='admin/nf_delete_confirmation.html'
     delete_selected_confirmation_template='admin/nf_delete_selected_confirmation.html'
     def has_change_permission(self,request,obj=None):
@@ -383,6 +401,9 @@ class NFAdmin(DefaultAdmin):
                 if self.instance.vencimento_original and 'vencimento_original' in self.fields:self.fields['vencimento_original'].disabled=True
                 if "bm" in self.fields:
                     self.fields["bm"].required = True
+                if self.instance._state.adding and 'valor_pago_liquido' in self.fields:
+                    self.fields['valor_pago_liquido'].required = True
+                    self.fields['valor_pago_liquido'].error_messages['required'] = 'Informe o valor pago líquido.'
                 if "financeiro_autorizou" in self.fields:
                     self.fields["financeiro_autorizou"].label = "Pagamento realizado ao fornecedor"
 
